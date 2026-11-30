@@ -1090,12 +1090,29 @@ const parseExcelDate = (dateVal: any): string | null => {
   for (const f of formats) {
     const parsedDate = parse(dateStr, f, new Date());
     if (isValid(parsedDate)) {
+      const year = parsedDate.getFullYear();
+      // SQL datetime rejects years before 1753. A 2-digit year parsed as 0026 hits that.
+      if (year < 1753 || year > 9999) continue;
       return format(parsedDate, "yyyy-MM-dd");
     }
   }
   
   return null;
 };
+
+/** Local calendar date. Noon avoids a UTC shift onto the previous day. */
+function isoToSqlDate(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1753 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(year, month - 1, day, 12, 0, 0, 0);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+}
 
 function parseExcelMoney(raw: unknown): number {
   const n = parseFloat(String(raw ?? "0").replace(/,/g, "").trim());
@@ -7241,8 +7258,8 @@ async function startServer() {
                 getVal(row, "campusTitle", "Campus Title", "Campus Name", "campus_name") || ""
               ).trim();
               const dueDate =
-                parseExcelDate(getVal(row, "Voucher Issue Date", "voucher_issue_date", "Issue Date", "Due Date")) ||
-                new Date(monthInfo.year, monthInfo.month - 1, 10).toISOString().split("T")[0];
+                isoToSqlDate(parseExcelDate(getVal(row, "Voucher Issue Date", "voucher_issue_date", "Issue Date", "Due Date"))) ||
+                new Date(monthInfo.year, monthInfo.month - 1, 10, 12, 0, 0, 0);
 
               const amount =
                 netAmount > 0
@@ -7290,12 +7307,12 @@ async function startServer() {
                   .input("arrears", arrears)
                   .input("paid_amount", paidAmount)
                   .input("balance_amount", balanceAmount)
-                  .input("due_date", dueDate)
+                  .input("due_date", sql.Date, dueDate)
                   .input("campus_name_snapshot", campusName || null)
                   .input("months_label", monthsLabel)
                   .input("transaction_ref", slipRef || null)
                   .input("payment_method", paymentMethod)
-                  .input("payment_date", paymentDate)
+                  .input("payment_date", sql.DateTime, paymentDate)
                   .query(`
                     UPDATE Fees SET
                       amount = @amount, month = @month, year = @year, status = @status, fee_type = @fee_type,
@@ -7325,12 +7342,12 @@ async function startServer() {
                   .input("arrears", arrears)
                   .input("paid_amount", paidAmount)
                   .input("balance_amount", balanceAmount)
-                  .input("due_date", dueDate)
+                  .input("due_date", sql.Date, dueDate)
                   .input("campus_name_snapshot", campusName || null)
                   .input("months_label", monthsLabel)
                   .input("transaction_ref", slipRef || null)
                   .input("payment_method", paymentMethod)
-                  .input("payment_date", paymentDate)
+                  .input("payment_date", sql.DateTime, paymentDate)
                   .query(`
                     INSERT INTO Fees (
                       id, student_id, amount, month, year, status, fee_type,
