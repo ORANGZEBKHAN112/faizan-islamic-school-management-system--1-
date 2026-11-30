@@ -15,6 +15,120 @@ function deriveAcademicSession(year: number, month = new Date().getMonth() + 1):
   return `${year - 1}-${year}`;
 }
 
+function roundMoney(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/** Sheet NetAmount is the child's real monthly fee. Tuition stays the gross, discount makes the payable equal that net. */
+export function resolveImportedMonthlyFee(
+  monthly: number,
+  discount: number,
+  net: number,
+): { tuition: number; discount: number } | null {
+  const monthlyFee = Math.max(0, Number(monthly) || 0);
+  const sheetDiscount = Math.max(0, Number(discount) || 0);
+  const netAmount = Math.max(0, Number(net) || 0);
+  if (monthlyFee <= 0 && netAmount <= 0) return null;
+  if (netAmount > 0) {
+    const tuition = Math.max(monthlyFee, netAmount);
+    return { tuition, discount: roundMoney(Math.max(0, tuition - netAmount)) };
+  }
+  return { tuition: monthlyFee, discount: sheetDiscount };
+}
+
+export async function backfillStudentStandardFees(pool: sql.ConnectionPool): Promise<void> {
+  await pool.request().query(`
+    UPDATE s
+    SET
+      standard_tuition_fee = calc.tuition,
+      standard_fee_discount = calc.discount
+    FROM Students s
+    INNER JOIN (
+      SELECT
+        student_id,
+        CASE
+          WHEN tuition > net AND tuition > 0 THEN tuition
+          WHEN net > 0 THEN net
+          ELSE tuition
+        END AS tuition,
+        CASE
+          WHEN CASE
+            WHEN tuition > net AND tuition > 0 THEN tuition
+            WHEN net > 0 THEN net
+            ELSE tuition
+          END > net THEN
+            CASE
+              WHEN tuition > net AND tuition > 0 THEN tuition
+              WHEN net > 0 THEN net
+              ELSE tuition
+            END - net
+          ELSE 0
+        END AS discount
+      FROM (
+        SELECT
+          student_id,
+          ISNULL(tuition_fee, 0) AS tuition,
+          ISNULL(discount_amount, 0) AS disc,
+          CASE
+            WHEN ISNULL(tuition_fee, 0) > ISNULL(amount, 0) AND ISNULL(amount, 0) > 0 THEN ISNULL(amount, 0)
+            WHEN ISNULL(tuition_fee, 0) > 0 THEN ISNULL(tuition_fee, 0) - ISNULL(discount_amount, 0)
+            ELSE ISNULL(amount, 0)
+          END AS net,
+          ROW_NUMBER() OVER (PARTITION BY student_id ORDER BY year DESC, month DESC, created_at DESC) AS rn
+        FROM Fees
+        WHERE transaction_ref LIKE 'LEGACY-SLIP:%'
+          AND fee_type IN ('Monthly', 'Admission')
+      ) ranked
+      WHERE rn = 1
+    ) calc ON calc.student_id = s.id
+    WHERE s.standard_tuition_fee IS NULL
+      AND calc.tuition > 0
+  `);
+}
+
+export async function applyStandardFeesToUnpaidVouchers(
+  pool: sql.ConnectionPool,
+  campusId?: string | null,
+): Promise<number> {
+  const request = pool.request();
+  const campusFilter = campusId ? "AND s.campus_id = @campusId" : "";
+  if (campusId) request.input("campusId", campusId);
+  const result = await request.query(`
+    UPDATE f
+    SET
+      tuition_fee = s.standard_tuition_fee,
+      discount_amount = ISNULL(s.standard_fee_discount, 0),
+      amount = s.standard_tuition_fee
+        + ISNULL(f.admission_fee, 0) + ISNULL(f.security_fee, 0) + ISNULL(f.registration_fee, 0)
+        + ISNULL(f.exam_fee, 0) + ISNULL(f.transport_fee, 0) + ISNULL(f.misc_fee, 0)
+        + ISNULL(f.id_card_fee, 0) + ISNULL(f.summer_camp_fee, 0) + ISNULL(f.trip_fee, 0),
+      balance_amount = CASE
+        WHEN s.standard_tuition_fee
+          + ISNULL(f.admission_fee, 0) + ISNULL(f.security_fee, 0) + ISNULL(f.registration_fee, 0)
+          + ISNULL(f.exam_fee, 0) + ISNULL(f.transport_fee, 0) + ISNULL(f.misc_fee, 0)
+          + ISNULL(f.id_card_fee, 0) + ISNULL(f.summer_camp_fee, 0) + ISNULL(f.trip_fee, 0)
+          + ISNULL(f.arrears, 0) + ISNULL(f.fine_amount, 0)
+          - ISNULL(s.standard_fee_discount, 0) < 0 THEN 0
+        ELSE s.standard_tuition_fee
+          + ISNULL(f.admission_fee, 0) + ISNULL(f.security_fee, 0) + ISNULL(f.registration_fee, 0)
+          + ISNULL(f.exam_fee, 0) + ISNULL(f.transport_fee, 0) + ISNULL(f.misc_fee, 0)
+          + ISNULL(f.id_card_fee, 0) + ISNULL(f.summer_camp_fee, 0) + ISNULL(f.trip_fee, 0)
+          + ISNULL(f.arrears, 0) + ISNULL(f.fine_amount, 0)
+          - ISNULL(s.standard_fee_discount, 0)
+      END
+    FROM Fees f
+    INNER JOIN Students s ON s.id = f.student_id
+    WHERE f.fee_type IN ('Monthly', 'Admission')
+      AND f.status = 'Unpaid'
+      AND ISNULL(f.paid_amount, 0) = 0
+      AND (f.transaction_ref IS NULL OR f.transaction_ref NOT LIKE 'LEGACY-SLIP:%')
+      AND s.standard_tuition_fee IS NOT NULL
+      AND s.standard_tuition_fee > 0
+      ${campusFilter}
+  `);
+  return result.rowsAffected?.[0] ?? 0;
+}
+
 function buildStudentFeeQuery(): string {
   return `
   SELECT 
@@ -30,6 +144,8 @@ function buildStudentFeeQuery(): string {
     fs.misc_fee,
     s.outstanding_fees, 
     s.admission_date,
+    s.standard_tuition_fee,
+    s.standard_fee_discount,
     ISNULL(arrearsAgg.legacy_arrears, 0) AS legacy_arrears,
     CASE WHEN examCharged.charged IS NOT NULL THEN 1 ELSE 0 END AS exam_fee_already_charged
   FROM Students s
@@ -204,6 +320,18 @@ export async function ensureScalingSchema(pool: sql.ConnectionPool): Promise<voi
         AND object_id = OBJECT_ID('Fees')
     )
       CREATE INDEX IX_Fees_student_id_created ON Fees(student_id, created_at DESC);
+
+    IF OBJECT_ID('Students', 'U') IS NOT NULL
+      AND NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('Students') AND name = 'standard_tuition_fee')
+      ALTER TABLE Students ADD standard_tuition_fee DECIMAL(18, 2) NULL;
+
+    IF OBJECT_ID('Students', 'U') IS NOT NULL
+      AND NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('Students') AND name = 'standard_fee_discount')
+      ALTER TABLE Students ADD standard_fee_discount DECIMAL(18, 2) NULL;
+
+    IF OBJECT_ID('FeeGenerationJobs', 'U') IS NOT NULL
+      AND NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('FeeGenerationJobs') AND name = 'corrected_count')
+      ALTER TABLE FeeGenerationJobs ADD corrected_count INT DEFAULT 0;
   `);
 
   if (!fs.existsSync(exportsDir)) {
@@ -260,6 +388,7 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
   let newAdmissionsCount = 0;
   let arrearsCount = 0;
   let skippedMissingFeeSettings = 0;
+  let correctedCount = 0;
 
   try {
     let countQuery = `SELECT COUNT(*) AS total FROM Students s JOIN Campuses cp ON s.campus_id = cp.id WHERE s.status = 'Active' AND cp.isActive = 1`;
@@ -274,6 +403,12 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
       .input("id", jobId)
       .input("total", totalCount)
       .query(`UPDATE FeeGenerationJobs SET total_count = @total WHERE id = @id`);
+
+    await backfillStudentStandardFees(pool);
+    correctedCount = await applyStandardFeesToUnpaidVouchers(pool, effectiveCampusId);
+    if (correctedCount > 0) {
+      await recomputeOutstandingForScope(pool, effectiveCampusId);
+    }
 
     let offset = 0;
     while (offset < totalCount) {
@@ -316,7 +451,8 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
           );
 
           for (const student of students) {
-            if (student.monthly_fee === null) {
+            const hasStandard = student.standard_tuition_fee != null && Number(student.standard_tuition_fee) > 0;
+            if (student.monthly_fee === null && !hasStandard) {
               skippedMissingFeeSettings++;
               continue;
             }
@@ -355,7 +491,8 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
               }
             }
 
-            let tuitionFee = student.monthly_fee || 0;
+            let tuitionFee = hasStandard ? Number(student.standard_tuition_fee) : (student.monthly_fee || 0);
+            const studentDiscount = hasStandard ? Number(student.standard_fee_discount || 0) : 0;
             let admissionFee = 0;
             let securityFee = 0;
             let examFee = 0;
@@ -383,6 +520,7 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
             // #endregion
 
             const totalAmount = tuitionFee + admissionFee + securityFee + examFee + transportFee + miscFee;
+            const balanceAmount = Math.max(0, totalAmount + arrears - studentDiscount);
             const id = crypto.randomUUID();
 
             await new sql.Request(transaction)
@@ -401,18 +539,19 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
               .input("transport_fee", transportFee)
               .input("misc_fee", miscFee)
               .input("arrears", arrears)
-              .input("balance_amount", totalAmount + arrears)
+              .input("discount_amount", studentDiscount)
+              .input("balance_amount", balanceAmount)
               .input("campus_name_snapshot", student.campus_name || null)
               .input("months_label", monthsLabel)
               .query(`
                 INSERT INTO Fees (
                   id, student_id, amount, month, year, status, due_date, validity_date, fee_type,
                   tuition_fee, admission_fee, security_fee, exam_fee, transport_fee, misc_fee, arrears,
-                  balance_amount, paid_amount, campus_name_snapshot, months_label
+                  discount_amount, balance_amount, paid_amount, campus_name_snapshot, months_label
                 ) VALUES (
                   @id, @student_id, @amount, @month, @year, 'Unpaid', @due_date, @validity_date, @fee_type,
                   @tuition_fee, @admission_fee, @security_fee, @exam_fee, @transport_fee, @misc_fee, @arrears,
-                  @balance_amount, 0, @campus_name_snapshot, @months_label
+                  @discount_amount, @balance_amount, 0, @campus_name_snapshot, @months_label
                 )
               `);
             processedCount++;
@@ -439,12 +578,14 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
         .input("skipped", skippedMissingFeeSettings)
         .input("admissions", newAdmissionsCount)
         .input("arrears", arrearsCount)
+        .input("corrected", correctedCount)
         .query(`
           UPDATE FeeGenerationJobs SET
             processed_count = @processed,
             skipped_missing_fee_settings = @skipped,
             new_admissions_count = @admissions,
-            arrears_count = @arrears
+            arrears_count = @arrears,
+            corrected_count = @corrected
           WHERE id = @id
         `);
     }
@@ -478,10 +619,12 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
     await pool.request()
       .input("id", jobId)
       .input("processed", processedCount)
+      .input("corrected", correctedCount)
       .query(`
         UPDATE FeeGenerationJobs SET
           status = 'completed',
           processed_count = @processed,
+          corrected_count = @corrected,
           finished_at = GETDATE()
         WHERE id = @id
       `);

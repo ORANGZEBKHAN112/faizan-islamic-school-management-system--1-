@@ -336,7 +336,12 @@ export default function FeeManagement() {
           setIsGenerating(false);
           const skipped = Number(job.skippedMissingFeeSettings || 0);
           const processed = Number(job.processedCount || 0);
-          if (processed === 0 && skipped > 0) {
+          const corrected = Number(job.correctedCount || 0);
+          if (processed === 0 && corrected > 0) {
+            toast.success(`Updated ${corrected} voucher(s) to each student's actual fee.`);
+          } else if (corrected > 0) {
+            toast.success(`Generated ${processed} voucher(s). Updated ${corrected} existing voucher(s) to each student's fee.`);
+          } else if (processed === 0 && skipped > 0) {
             toast.error(`No vouchers created — ${skipped} student(s) have no fee structure for session ${job.sessionLabel || generationParams.session}. Add it in Fee Settings first.`);
           } else if (skipped > 0) {
             toast.success(`Generated ${processed} voucher(s). ${skipped} skipped (missing campus session fee structure).`);

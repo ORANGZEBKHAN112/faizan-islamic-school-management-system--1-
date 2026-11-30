@@ -20,6 +20,9 @@ import {
   FEE_TYPE_OPTIONS,
   parseAllowedList,
   bindInClause,
+  resolveImportedMonthlyFee,
+  backfillStudentStandardFees,
+  applyStandardFeesToUnpaidVouchers,
 } from "./server/scalingJobs.js";
 import {
   APP_MODULES,
@@ -5234,7 +5237,8 @@ async function startServer() {
       const currentResult = await pool.request()
         .input("id", id)
         .query(`
-          SELECT f.*, s.admission_date, s.campus_id, s.class_id, cp.campus_name
+          SELECT f.*, s.admission_date, s.campus_id, s.class_id, cp.campus_name,
+            s.standard_tuition_fee, s.standard_fee_discount
           FROM Fees f
           JOIN Students s ON s.id = f.student_id
           LEFT JOIN Campuses cp ON cp.id = s.campus_id
@@ -5284,7 +5288,9 @@ async function startServer() {
         `);
       const examAlreadyCharged = examChargedResult.recordset.length > 0;
 
-      let tuitionFee = structure.monthly_fee || 0;
+      const hasStandard = fee.standard_tuition_fee != null && Number(fee.standard_tuition_fee) > 0;
+      let tuitionFee = hasStandard ? Number(fee.standard_tuition_fee) : (structure.monthly_fee || 0);
+      const studentDiscount = hasStandard ? Number(fee.standard_fee_discount || 0) : 0;
       let admissionFee = 0;
       let securityFee = 0;
       let examFee = 0;
@@ -5306,7 +5312,7 @@ async function startServer() {
 
       const arrears = fee.arrears || 0;
       const amount = tuitionFee + admissionFee + securityFee + examFee + transportFee + miscFee;
-      const balanceAmount = amount + arrears;
+      const balanceAmount = Math.max(0, amount + arrears - studentDiscount);
       const dueDate = fee.due_date || new Date(year, month - 1, 10).toISOString().split("T")[0];
       const validityDate = fee.validity_date || new Date(year, month, 0).toISOString().split("T")[0];
 
@@ -5321,6 +5327,7 @@ async function startServer() {
         .input("transport_fee", transportFee)
         .input("misc_fee", miscFee)
         .input("balance_amount", balanceAmount)
+        .input("discount_amount", studentDiscount)
         .input("due_date", dueDate)
         .input("validity_date", validityDate)
         .query(`
@@ -5337,7 +5344,7 @@ async function startServer() {
             due_date = @due_date,
             validity_date = @validity_date,
             paid_amount = 0,
-            discount_amount = 0,
+            discount_amount = @discount_amount,
             fine_amount = 0,
             status = 'Unpaid'
           WHERE id = @id
@@ -5828,6 +5835,7 @@ async function startServer() {
             skipped_missing_fee_settings AS skippedMissingFeeSettings,
             new_admissions_count AS newAdmissionsCount,
             arrears_count AS arrearsCount,
+            corrected_count AS correctedCount,
             error_message AS errorMessage, run_by AS runBy,
             CONVERT(VARCHAR, started_at, 120) AS startedAt,
             CONVERT(VARCHAR, finished_at, 120) AS finishedAt,
@@ -6037,7 +6045,8 @@ async function startServer() {
       if (month < 1 || month > 12) return res.status(400).json({ message: "Invalid month" });
 
       const studentResult = await pool.request().input("id", studentId).query(`
-        SELECT s.id, s.campus_id, s.class_id, s.admission_date, s.status, cp.campus_name
+        SELECT s.id, s.campus_id, s.class_id, s.admission_date, s.status, cp.campus_name,
+          s.standard_tuition_fee, s.standard_fee_discount
         FROM Students s
         LEFT JOIN Campuses cp ON s.campus_id = cp.id
         WHERE s.id = @id
@@ -6088,7 +6097,9 @@ async function startServer() {
         .query(`SELECT TOP 1 1 AS charged FROM Fees WHERE student_id = @studentId AND ISNULL(exam_fee, 0) > 0`);
       const examAlreadyCharged = examChargedResult.recordset.length > 0;
 
-      let tuitionFee = structure.monthly_fee || 0;
+      const hasStandard = student.standard_tuition_fee != null && Number(student.standard_tuition_fee) > 0;
+      let tuitionFee = hasStandard ? Number(student.standard_tuition_fee) : (structure.monthly_fee || 0);
+      const studentDiscount = hasStandard ? Number(student.standard_fee_discount || 0) : 0;
       let admissionFee = 0;
       let securityFee = 0;
       let examFee = 0;
@@ -6108,6 +6119,7 @@ async function startServer() {
       }
 
       const amount = tuitionFee + admissionFee + securityFee + examFee + transportFee + miscFee;
+      const balanceAmount = Math.max(0, amount - studentDiscount);
       const dueDate = reqDueDate || new Date(year, month - 1, 10).toISOString().split("T")[0];
       const validityDate = reqValidityDate || new Date(year, month, 0).toISOString().split("T")[0];
       const id = crypto.randomUUID();
@@ -6127,18 +6139,19 @@ async function startServer() {
         .input("exam_fee", examFee)
         .input("transport_fee", transportFee)
         .input("misc_fee", miscFee)
-        .input("balance_amount", amount)
+        .input("discount_amount", studentDiscount)
+        .input("balance_amount", balanceAmount)
         .input("campus_name_snapshot", student.campus_name || null)
         .input("months_label", `${feeType} — ${month}/${year}`)
         .query(`
           INSERT INTO Fees (
             id, student_id, amount, month, year, status, due_date, validity_date, fee_type,
             tuition_fee, admission_fee, security_fee, exam_fee, transport_fee, misc_fee,
-            balance_amount, paid_amount, campus_name_snapshot, months_label
+            discount_amount, balance_amount, paid_amount, campus_name_snapshot, months_label
           ) VALUES (
             @id, @student_id, @amount, @month, @year, 'Unpaid', @due_date, @validity_date, @fee_type,
             @tuition_fee, @admission_fee, @security_fee, @exam_fee, @transport_fee, @misc_fee,
-            @balance_amount, 0, @campus_name_snapshot, @months_label
+            @discount_amount, @balance_amount, 0, @campus_name_snapshot, @months_label
           )
         `);
 
@@ -7261,11 +7274,19 @@ async function startServer() {
                 isoToSqlDate(parseExcelDate(getVal(row, "Voucher Issue Date", "voucher_issue_date", "Issue Date", "Due Date"))) ||
                 new Date(monthInfo.year, monthInfo.month - 1, 10, 12, 0, 0, 0);
 
-              const amount =
+              const netCharge =
                 netAmount > 0
                   ? netAmount
                   : Math.max(0, tuitionFee + admissionFee - discountAmount + adjustment);
-              const expectedDue = amountToBePaid > 0 ? amountToBePaid : amount + arrears;
+              const profile = resolveImportedMonthlyFee(
+                tuitionFee,
+                discountAmount,
+                netAmount > 0 ? netAmount : Math.max(0, tuitionFee - discountAmount + adjustment),
+              );
+              const billedTuition = profile?.tuition ?? tuitionFee;
+              const billedDiscount = profile?.discount ?? discountAmount;
+              const amount = billedTuition + admissionFee;
+              const expectedDue = amountToBePaid > 0 ? amountToBePaid : netCharge + arrears;
               const paidAmount = Math.max(0, collection);
               const balanceAmount =
                 defaulter > 0 || String(getVal(row, "Defaulter", "defaulter") || "").trim() !== ""
@@ -7300,9 +7321,9 @@ async function startServer() {
                   .input("year", monthInfo.year)
                   .input("status", status)
                   .input("fee_type", feeType)
-                  .input("tuition_fee", tuitionFee)
+                  .input("tuition_fee", billedTuition)
                   .input("admission_fee", admissionFee)
-                  .input("discount_amount", discountAmount)
+                  .input("discount_amount", billedDiscount)
                   .input("misc_fee", adjustment)
                   .input("arrears", arrears)
                   .input("paid_amount", paidAmount)
@@ -7335,9 +7356,9 @@ async function startServer() {
                   .input("year", monthInfo.year)
                   .input("status", status)
                   .input("fee_type", feeType)
-                  .input("tuition_fee", tuitionFee)
+                  .input("tuition_fee", billedTuition)
                   .input("admission_fee", admissionFee)
-                  .input("discount_amount", discountAmount)
+                  .input("discount_amount", billedDiscount)
                   .input("misc_fee", adjustment)
                   .input("arrears", arrears)
                   .input("paid_amount", paidAmount)
@@ -7369,6 +7390,17 @@ async function startServer() {
               const closing = Math.max(0, closingOutstanding - advanceFee);
               closingByStudent.set(studentId, closing);
               touchedStudents.add(studentId);
+              if (profile) {
+                await new sql.Request(transaction)
+                  .input("id", studentId)
+                  .input("tuition", profile.tuition)
+                  .input("discount", profile.discount)
+                  .query(`
+                    UPDATE Students
+                    SET standard_tuition_fee = @tuition, standard_fee_discount = @discount
+                    WHERE id = @id
+                  `);
+              }
 
               const gap = Math.max(0, closing - balanceAmount);
               let closingId = closingArrearsCache.get(studentId);
@@ -7463,8 +7495,15 @@ async function startServer() {
         }
       }
 
+      let ratesCorrected = 0;
+      try {
+        ratesCorrected = await applyStandardFeesToUnpaidVouchers(pool);
+      } catch (rateErr) {
+        console.error("Applying student fee rates after import failed:", rateErr);
+      }
+
       console.log(
-        `Fee import finished: ${importedCount} new, ${updatedCount} updated, ${missingStudents} missing students, ${errorCount} failed`
+        `Fee import finished: ${importedCount} new, ${updatedCount} updated, ${missingStudents} missing students, ${errorCount} failed, ${ratesCorrected} vouchers corrected`
       );
 
       res.json({

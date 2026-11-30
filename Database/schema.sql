@@ -50,6 +50,8 @@ CREATE TABLE Students (
     batch_no NVARCHAR(50),
     status NVARCHAR(20) DEFAULT 'Active',
     outstanding_fees DECIMAL(18, 2) DEFAULT 0,
+    standard_tuition_fee DECIMAL(18, 2) NULL,
+    standard_fee_discount DECIMAL(18, 2) NULL,
     profile_image NVARCHAR(MAX),
     CONSTRAINT FK_Students_Campuses FOREIGN KEY (campus_id) REFERENCES Campuses(id),
     CONSTRAINT FK_Students_Classes FOREIGN KEY (class_id) REFERENCES Classes(id)

@@ -491,6 +491,7 @@ export interface FeeGenerationJob {
   skippedMissingFeeSettings: number;
   newAdmissionsCount: number;
   arrearsCount: number;
+  correctedCount?: number;
   errorMessage?: string;
   runBy?: string;
   startedAt?: string;
