@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { bookstoreService } from '../../services/bookstoreService';
@@ -55,16 +56,16 @@ export default function BookCatalog() {
       return;
     }
     bookstoreService
-      .fetchPrices(sessionFilter, rows.map((r) => r.id))
+      .fetchPrices(sessionFilter)
       .then((list: Array<{ bookId: string; sellingPrice: number }>) => {
         const m: Record<string, number> = {};
         list.forEach((p) => {
-          m[p.bookId] = p.sellingPrice;
+          m[String(p.bookId).toLowerCase()] = p.sellingPrice;
         });
         setPriceMap(m);
       })
       .catch(() => setPriceMap({}));
-  }, [sessionFilter, rows]);
+  }, [sessionFilter, rows.length]);
 
   const create = async () => {
     if (!form.title.trim()) {
@@ -108,7 +109,7 @@ export default function BookCatalog() {
       toast.error('Session must be YYYY-YYYY, for example 2026-2027');
       return;
     }
-    const sellingPrice = Number(drafts[bookId] ?? priceMap[bookId] ?? '');
+    const sellingPrice = Number(drafts[bookId] ?? priceMap[bookId.toLowerCase()] ?? '');
     if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
       toast.error('Enter the selling price');
       return;
@@ -121,7 +122,7 @@ export default function BookCatalog() {
         sellingPrice,
         purchaseCost: 0,
       });
-      setPriceMap((current) => ({ ...current, [bookId]: sellingPrice }));
+      setPriceMap((current) => ({ ...current, [bookId.toLowerCase()]: sellingPrice }));
       toast.success(`Price saved for ${sessionFilter}`);
     } catch (err: unknown) {
       const data = (err as { response?: { data?: { message?: string } } })?.response?.data;
@@ -182,6 +183,7 @@ export default function BookCatalog() {
           ? `Session ${sessionFilter} is last year's amount, not the final price. For the new price, change the session to ${currentAcademicSession()} and save each title.`
           : `Prices saved here are used on course vouchers for session ${sessionFilter}. Last year's amounts stay on ${lastYearAcademicSession()}.`}
       </p>
+      <p className="text-sm"><Link className="font-bold text-primary" to="/bookstore/packs">Open class sets</Link></p>
 
       <div className="vibrant-card overflow-hidden">
         <table className="w-full text-sm">
@@ -205,7 +207,7 @@ export default function BookCatalog() {
                     <input
                       className="vibrant-input w-28"
                       inputMode="decimal"
-                      value={drafts[b.id] ?? (priceMap[b.id] != null ? String(priceMap[b.id]) : '')}
+                      value={drafts[b.id] ?? (priceMap[b.id.toLowerCase()] != null ? String(priceMap[b.id.toLowerCase()]) : '')}
                       onChange={(e) => setDrafts((current) => ({ ...current, [b.id]: e.target.value }))}
                     />
                     <button

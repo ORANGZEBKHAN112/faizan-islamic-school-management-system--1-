@@ -2,17 +2,12 @@ import { NavLink, Outlet } from 'react-router-dom';
 import TranslatedPageHeader from '../../components/TranslatedPageHeader';
 
 const tabs = [
-  { to: '/bookstore', end: true, label: 'Dashboard' },
-  { to: '/bookstore/projection', label: 'Projection' },
-  { to: '/bookstore/orders', label: 'Purchase orders' },
-  { to: '/bookstore/dispatch', label: 'Dispatch' },
+  { to: '/bookstore/catalog', label: 'Books' },
+  { to: '/bookstore/projection', label: 'Demand' },
   { to: '/bookstore/receiving', label: 'Receiving' },
-  { to: '/bookstore/class-stock', label: 'Inventory' },
   { to: '/bookstore/transfers', label: 'Shuffling' },
   { to: '/bookstore/vouchers', label: 'Vouchers' },
-  { to: '/bookstore/adjustments', label: 'Adjustments' },
-  { to: '/bookstore/catalog', label: 'Titles' },
-  { to: '/bookstore/packs', label: 'Class sets' },
+  { to: '/bookstore/class-stock', label: 'Stock' },
   { to: '/bookstore/reports', label: 'Reports' },
 ];
 
@@ -25,7 +20,6 @@ export default function BookstoreLayout() {
           <NavLink
             key={tab.to}
             to={tab.to}
-            end={tab.end}
             className={({ isActive }) => `segmented-item ${isActive ? 'segmented-item-active' : ''}`}
           >
             {tab.label}

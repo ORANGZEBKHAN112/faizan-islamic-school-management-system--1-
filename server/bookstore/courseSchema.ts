@@ -11,6 +11,8 @@ export async function ensureCourseSellingSchema(pool: ConnectionPool): Promise<v
        class_id NVARCHAR(50) NOT NULL,
        book_id NVARCHAR(50) NOT NULL,
        quantity DECIMAL(18, 3) NOT NULL,
+       qty_dispatched DECIMAL(18, 3) NOT NULL DEFAULT 0,
+       status NVARCHAR(20) NOT NULL DEFAULT 'draft',
        notes NVARCHAR(500) NULL,
        created_by NVARCHAR(50) NULL,
        created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
@@ -95,6 +97,10 @@ export async function ensureCourseSellingSchema(pool: ConnectionPool): Promise<v
        class_id NVARCHAR(50) NOT NULL,
        qty_dispatched DECIMAL(18, 3) NOT NULL,
        qty_received DECIMAL(18, 3) NULL,
+       qty_good DECIMAL(18, 3) NULL,
+       qty_damaged DECIMAL(18, 3) NULL,
+       qty_missing DECIMAL(18, 3) NULL,
+       comment NVARCHAR(500) NULL,
        verified BIT NOT NULL DEFAULT 0,
        verified_by NVARCHAR(50) NULL,
        verified_at DATETIME2 NULL,
@@ -164,6 +170,7 @@ export async function ensureCourseSellingSchema(pool: ConnectionPool): Promise<v
        class_id NVARCHAR(50) NOT NULL,
        book_id NVARCHAR(50) NOT NULL,
        on_hand DECIMAL(18, 3) NOT NULL DEFAULT 0,
+       extra_qty DECIMAL(18, 3) NOT NULL DEFAULT 0,
        damaged DECIMAL(18, 3) NOT NULL DEFAULT 0,
        updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
      )`,
@@ -225,6 +232,41 @@ export async function ensureCourseSellingSchema(pool: ConnectionPool): Promise<v
       ALTER TABLE BookPackItems ADD sort_order INT NOT NULL CONSTRAINT DF_BookPackItems_sort DEFAULT 0`,
     `IF COL_LENGTH('CourseMasterLines', 'unit_price') IS NULL
       ALTER TABLE CourseMasterLines ADD unit_price DECIMAL(18, 2) NOT NULL CONSTRAINT DF_CourseMasterLines_price DEFAULT 0`,
+    `IF COL_LENGTH('CourseProjections', 'qty_dispatched') IS NULL
+      ALTER TABLE CourseProjections ADD qty_dispatched DECIMAL(18, 3) NOT NULL CONSTRAINT DF_CourseProj_sent DEFAULT 0`,
+    `IF COL_LENGTH('CourseProjections', 'status') IS NULL
+      ALTER TABLE CourseProjections ADD status NVARCHAR(20) NOT NULL CONSTRAINT DF_CourseProj_status DEFAULT 'draft'`,
+    `IF COL_LENGTH('CampusReceivingItems', 'qty_good') IS NULL
+      ALTER TABLE CampusReceivingItems ADD qty_good DECIMAL(18, 3) NULL`,
+    `IF COL_LENGTH('CampusReceivingItems', 'qty_damaged') IS NULL
+      ALTER TABLE CampusReceivingItems ADD qty_damaged DECIMAL(18, 3) NULL`,
+    `IF COL_LENGTH('CampusReceivingItems', 'qty_missing') IS NULL
+      ALTER TABLE CampusReceivingItems ADD qty_missing DECIMAL(18, 3) NULL`,
+    `IF COL_LENGTH('CampusReceivingItems', 'comment') IS NULL
+      ALTER TABLE CampusReceivingItems ADD comment NVARCHAR(500) NULL`,
+    `IF COL_LENGTH('CourseClassBalances', 'extra_qty') IS NULL
+      ALTER TABLE CourseClassBalances ADD extra_qty DECIMAL(18, 3) NOT NULL CONSTRAINT DF_ClassBal_extra DEFAULT 0`,
+    `IF COL_LENGTH('BookStockTransfers', 'locked_from_extra') IS NULL
+      ALTER TABLE BookStockTransfers ADD locked_from_extra BIT NOT NULL CONSTRAINT DF_Transfer_extra DEFAULT 0`,
+    `IF COL_LENGTH('BookStockTransferItems', 'qty_damaged') IS NULL
+      ALTER TABLE BookStockTransferItems ADD qty_damaged DECIMAL(18, 3) NULL`,
+    `IF COL_LENGTH('BookStockTransferItems', 'qty_missing') IS NULL
+      ALTER TABLE BookStockTransferItems ADD qty_missing DECIMAL(18, 3) NULL`,
+    `IF COL_LENGTH('BookStockTransferItems', 'comment') IS NULL
+      ALTER TABLE BookStockTransferItems ADD comment NVARCHAR(500) NULL`,
+    `IF OBJECT_ID('CoursePayments', 'U') IS NULL
+     CREATE TABLE CoursePayments (
+       id NVARCHAR(50) PRIMARY KEY,
+       voucher_id NVARCHAR(50) NOT NULL,
+       amount DECIMAL(18, 2) NOT NULL,
+       method NVARCHAR(40) NOT NULL,
+       transaction_ref NVARCHAR(100) NULL,
+       paid_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+       created_by NVARCHAR(50) NULL,
+       CONSTRAINT FK_CoursePayments_v FOREIGN KEY (voucher_id) REFERENCES CourseVouchers(id)
+     )`,
+    `IF OBJECT_ID('KuickpayPaymentLog', 'U') IS NOT NULL AND COL_LENGTH('KuickpayPaymentLog', 'payment_source') IS NULL
+      ALTER TABLE KuickpayPaymentLog ADD payment_source NVARCHAR(20) NOT NULL CONSTRAINT DF_Kuickpay_source DEFAULT 'fee'`,
   ];
 
   for (const q of batches) {

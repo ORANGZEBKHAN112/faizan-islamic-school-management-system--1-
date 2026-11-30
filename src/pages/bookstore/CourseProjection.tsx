@@ -3,131 +3,228 @@ import { toast } from 'sonner';
 import { bookstoreService } from '../../services/bookstoreService';
 import { dataService } from '../../services/dataService';
 import type { Campus, Class } from '../../types';
+import { campusesForUser, getStoredUser, isSchoolWideUser } from '../../utils/campusScope';
 import { apiError, currentAcademicSession } from './courseShared';
+import CourseOrders from './CourseOrders';
 
-type Book = { id: string; title: string };
-type Projection = {
+type PackItem = { bookId: string; title: string; quantity: number };
+type DemandLine = {
   id: string;
-  region?: string;
+  campus_id: string;
+  class_id: string;
+  book_id: string;
   campusName?: string;
   className?: string;
   title?: string;
   quantity: number;
-  academic_session: string;
+  qty_dispatched?: number;
+  status?: string;
+  academic_session?: string;
 };
 
 export default function CourseProjection() {
+  const user = getStoredUser();
+  const master = user ? isSchoolWideUser(user) : false;
   const [campuses, setCampuses] = useState<Campus[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
-  const [books, setBooks] = useState<Book[]>([]);
-  const [rows, setRows] = useState<Projection[]>([]);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [form, setForm] = useState({
-    academicSession: currentAcademicSession(),
-    campusId: '',
-    classId: '',
-    bookId: '',
-    quantity: 1,
-    notes: '',
-  });
+  const [lines, setLines] = useState<DemandLine[]>([]);
+  const [draft, setDraft] = useState<Array<{ bookId: string; title: string; quantity: number }>>([]);
+  const [sendQty, setSendQty] = useState<Record<string, number>>({});
+  const [invoiceRef, setInvoiceRef] = useState('');
+  const [students, setStudents] = useState(1);
+  const [session, setSession] = useState(currentAcademicSession());
+  const [campusId, setCampusId] = useState('');
+  const [classId, setClassId] = useState('');
 
-  const load = async (session = form.academicSession) => {
-    setRows(await bookstoreService.fetchProjections({ academicSession: session }));
+  const visibleCampuses = user ? campusesForUser(user, campuses) : campuses;
+  const classOptions = useMemo(
+    () => classes.filter((row) => !campusId || row.campusId === campusId),
+    [classes, campusId]
+  );
+
+  const load = async (nextCampus = campusId) => {
+    const rows = await bookstoreService.fetchProjections({
+      academicSession: session,
+      campusId: nextCampus || undefined,
+    }) as DemandLine[];
+    setLines(rows);
+    const next: Record<string, number> = {};
+    for (const row of rows) {
+      const left = Math.max(0, Number(row.quantity) - Number(row.qty_dispatched || 0));
+      if (left > 0 && row.status === 'submitted') next[row.id] = left;
+    }
+    setSendQty(next);
   };
 
   useEffect(() => {
-    dataService.fetchCampuses().then(setCampuses).catch(() => setCampuses([]));
-    dataService.fetchClasses().then(setClasses).catch(() => setClasses([]));
-    bookstoreService.fetchBooks({ limit: 400 }).then((r) => setBooks(r.data || [])).catch(() => setBooks([]));
-    void load(currentAcademicSession());
-  }, []);
+    const current = getStoredUser();
+    dataService.fetchCampuses().then((rows) => {
+      const allowed = current ? campusesForUser(current, rows) : rows;
+      setCampuses(rows);
+      setCampusId((existing) => existing || (master ? '' : allowed[0]?.id || ''));
+    }).catch(() => undefined);
+    dataService.fetchClasses().then(setClasses).catch(() => undefined);
+  }, [master]);
 
-  const classOptions = useMemo(
-    () => classes.filter((c) => !form.campusId || c.campusId === form.campusId),
-    [classes, form.campusId]
-  );
+  useEffect(() => {
+    void load().catch(() => setLines([]));
+  }, [session, campusId]);
 
-  const save = async () => {
-    try {
-      await bookstoreService.saveProjection(form);
-      toast.success('Projection saved');
-      setSelected([]);
-      await load();
-    } catch (err) {
-      toast.error(apiError(err, 'Could not save projection'));
-    }
-  };
-
-  const makeOrder = async () => {
-    if (selected.length === 0) {
-      toast.error('Select projection lines first');
+  const fillFromPack = async () => {
+    if (!campusId || !classId) {
+      toast.error('Choose campus and class');
       return;
     }
     try {
-      const order = await bookstoreService.createCourseOrder(selected);
-      toast.success(`Purchase order ${order.orderNo} created`);
-      setSelected([]);
+      const packs = await bookstoreService.fetchPacks({ campusId, academicSession: session }) as Array<{ id: string; class_id?: string; classId?: string; name?: string }>;
+      const pack = packs.find((row) => (row.classId || row.class_id) === classId);
+      if (!pack) {
+        toast.error('No class set for this class. Apply the class set from Books first.');
+        return;
+      }
+      const items = await bookstoreService.fetchPackItems(pack.id, session) as PackItem[];
+      const next = items.map((item) => ({
+        bookId: item.bookId,
+        title: item.title,
+        quantity: Math.max(1, Number(item.quantity) || 1) * Math.max(1, students),
+      }));
+      setDraft(next);
+      toast.success('Class set quantities filled. Change a line if this class needs a different count.');
     } catch (err) {
-      toast.error(apiError(err, 'Could not create purchase order'));
+      toast.error(apiError(err, 'Could not load the class set'));
     }
   };
 
-  const toggle = (id: string) => {
-    setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  const saveDraft = async () => {
+    const entries = draft.filter((line) => line.quantity > 0);
+    if (!campusId || !classId || entries.length === 0) {
+      toast.error('Enter at least one title quantity');
+      return;
+    }
+    try {
+      for (const line of entries) {
+        await bookstoreService.saveProjection({ academicSession: session, campusId, classId, bookId: line.bookId, quantity: line.quantity });
+      }
+      toast.success('Draft demand saved');
+      await load();
+    } catch (err) {
+      toast.error(apiError(err, 'Could not save demand'));
+    }
   };
+
+  const submit = async () => {
+    try {
+      await bookstoreService.submitDemand({ academicSession: session, campusId, classId });
+      toast.success('Demand submitted to the master user');
+      await load();
+    } catch (err) {
+      toast.error(apiError(err, 'Could not submit'));
+    }
+  };
+
+  const send = async () => {
+    const items = Object.entries(sendQty)
+      .filter(([, qty]) => Number(qty) > 0)
+      .map(([projectionId, qty]) => ({ projectionId, qty: Number(qty) }));
+    if (items.length === 0) {
+      toast.error('Enter a quantity to send');
+      return;
+    }
+    try {
+      const result = await bookstoreService.dispatchDemands({ invoiceRef, items });
+      toast.success(`Sent ${result.orderNo || ''} ${result.dispatchNo || ''}`.trim());
+      setInvoiceRef('');
+      await load();
+    } catch (err) {
+      toast.error(apiError(err, 'Could not send'));
+    }
+  };
+
+  const mine = lines.filter((row) => row.class_id === classId);
+  const openForMaster = lines.filter((row) => row.status === 'submitted' && Number(row.quantity) > Number(row.qty_dispatched || 0));
 
   return (
     <div className="space-y-6">
-      <div className="vibrant-card p-4 grid md:grid-cols-6 gap-3 items-end">
-        <input className="vibrant-input" value={form.academicSession} onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))} placeholder="2026-2027" />
-        <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value, classId: '' }))}>
-          <option value="">Campus</option>
-          {campuses.map((c) => <option key={c.id} value={c.id}>{c.campusName}</option>)}
+      <p className="text-sm text-slate-500">
+        {master
+          ? 'Campuses submit what they need. Send only up to that quantity. A smaller shipment leaves the rest open.'
+          : 'Write this campus demand, save it, then submit. After submit, the master user sends the books. A submitted line cannot be edited.'}
+      </p>
+      <div className="vibrant-card p-4 grid md:grid-cols-4 gap-3">
+        <input className="vibrant-input" value={session} onChange={(e) => setSession(e.target.value)} />
+        <select className="vibrant-input" value={campusId} onChange={(e) => { setCampusId(e.target.value); setClassId(''); }}>
+          {master && <option value="">All campuses</option>}
+          {visibleCampuses.map((campus) => <option key={campus.id} value={campus.id}>{campus.campusName}</option>)}
         </select>
-        <select className="vibrant-input" value={form.classId} onChange={(e) => setForm((f) => ({ ...f, classId: e.target.value }))}>
-          <option value="">Class</option>
-          {classOptions.map((c) => <option key={c.id} value={c.id}>{c.className}</option>)}
-        </select>
-        <select className="vibrant-input" value={form.bookId} onChange={(e) => setForm((f) => ({ ...f, bookId: e.target.value }))}>
-          <option value="">Course / title</option>
-          {books.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
-        </select>
-        <input type="number" min={1} className="vibrant-input" value={form.quantity} onChange={(e) => setForm((f) => ({ ...f, quantity: Number(e.target.value) }))} />
-        <button type="button" className="vibrant-btn-primary" onClick={() => void save()}>Save projection</button>
+        {!master && (
+          <select className="vibrant-input" value={classId} onChange={(e) => setClassId(e.target.value)}>
+            <option value="">Class</option>
+            {classOptions.map((row) => <option key={row.id} value={row.id}>{row.className}</option>)}
+          </select>
+        )}
+        {!master && (
+          <input type="number" min={1} className="vibrant-input" value={students} onChange={(e) => setStudents(Number(e.target.value) || 1)} />
+        )}
       </div>
 
-      <div className="flex justify-between items-center gap-3">
-        <p className="text-sm text-slate-500">Campus-wise and class-wise requirement. Titles stay in the same order on every later document.</p>
-        <button type="button" className="vibrant-btn-secondary" onClick={() => void makeOrder()}>Create purchase order</button>
-      </div>
-
-      <div className="vibrant-card overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-[10px] uppercase tracking-widest text-slate-400">
-            <tr>
-              <th className="p-3 text-start" />
-              <th className="p-3 text-start">Region</th>
-              <th className="p-3 text-start">Campus</th>
-              <th className="p-3 text-start">Class</th>
-              <th className="p-3 text-start">Title</th>
-              <th className="p-3 text-end">Qty</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id} className="border-t border-slate-100 dark:border-slate-800">
-                <td className="p-3"><input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} /></td>
-                <td className="p-3">{row.region || '—'}</td>
-                <td className="p-3">{row.campusName}</td>
-                <td className="p-3">{row.className}</td>
-                <td className="p-3 font-semibold">{row.title}</td>
-                <td className="p-3 text-end">{row.quantity}</td>
-              </tr>
+      {!master && (
+        <div className="vibrant-card p-4 space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="vibrant-btn-secondary" onClick={() => void fillFromPack()}>Fill from class set</button>
+            <button type="button" className="vibrant-btn-secondary" onClick={() => void saveDraft()}>Save draft</button>
+            <button type="button" className="vibrant-btn-primary" onClick={() => void submit()}>Submit demand</button>
+          </div>
+          {draft.length > 0 && (
+            <div className="space-y-2">
+              {draft.map((line) => (
+                <label key={line.bookId} className="flex items-center justify-between gap-3 text-sm">
+                  <span className="font-semibold">{line.title}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    className="vibrant-input w-28"
+                    value={line.quantity}
+                    onChange={(e) => setDraft((current) => current.map((row) => row.bookId === line.bookId ? { ...row, quantity: Number(e.target.value) } : row))}
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+          <div className="space-y-2">
+            {mine.map((row) => (
+              <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 text-sm border-t border-slate-100 dark:border-slate-800 pt-2">
+                <span className="font-semibold">{row.title}</span>
+                <span>{row.status || 'draft'} · asked {row.quantity} · sent {row.qty_dispatched || 0}</span>
+                {row.status === 'draft' && (
+                  <button type="button" className="text-[10px] font-black uppercase text-red-500" onClick={() => void bookstoreService.deleteProjection(row.id).then(() => load())}>Remove</button>
+                )}
+              </div>
             ))}
-            {rows.length === 0 && <tr><td className="p-6 text-slate-400" colSpan={6}>No projection for this session yet.</td></tr>}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </div>
+      )}
+
+      {master && (
+        <div className="vibrant-card p-4 space-y-3">
+          <input className="vibrant-input" placeholder="Warehouse invoice number" value={invoiceRef} onChange={(e) => setInvoiceRef(e.target.value)} />
+          {openForMaster.length === 0 && <p className="text-sm text-slate-400">No submitted demand is waiting.</p>}
+          {openForMaster.map((row) => {
+            const left = Number(row.quantity) - Number(row.qty_dispatched || 0);
+            return (
+              <div key={row.id} className="grid md:grid-cols-5 gap-2 items-center text-sm">
+                <span>{row.campusName}</span>
+                <span>{row.className}</span>
+                <span className="font-semibold">{row.title}</span>
+                <span>Left {left}</span>
+                <input type="number" min={0} max={left} className="vibrant-input" value={sendQty[row.id] ?? left} onChange={(e) => setSendQty((current) => ({ ...current, [row.id]: Number(e.target.value) }))} />
+              </div>
+            );
+          })}
+          <button type="button" className="vibrant-btn-primary" onClick={() => void send()}>Send to campus</button>
+        </div>
+      )}
+
+      {master && <CourseOrders />}
     </div>
   );
 }

@@ -151,7 +151,8 @@ function AppShell({
               {canAccess(user, 'inventory') && <Route path="inventory" element={<InventoryManagement />} />}
               {canAccess(user, 'bookstore') && (
                 <Route path="bookstore" element={<BookstoreLayout />}>
-                  <Route index element={<BookstoreDashboard />} />
+                  <Route index element={<Navigate to="class-stock" replace />} />
+                  <Route path="overview" element={<BookstoreDashboard />} />
                   <Route path="projection" element={<CourseProjection />} />
                   <Route path="orders" element={<CourseOrders />} />
                   <Route path="dispatch" element={<WarehouseDispatchPage />} />

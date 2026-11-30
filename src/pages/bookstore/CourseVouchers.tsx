@@ -6,8 +6,10 @@ import type { Campus, Class } from '../../types';
 import StudentSuggestField, { type SuggestedStudent } from '../../components/fees/StudentSuggestField';
 import { apiError, currentAcademicSession, money } from './courseShared';
 import { useI18n } from '../../context/I18nContext';
+import { campusesForUser, getStoredUser, getUserCampusScope } from '../../utils/campusScope';
 
-type Book = { id: string; title: string };
+type PackLine = { bookId: string; title: string; quantity: number; sellingPrice?: number | null };
+type Payment = { amount: number; method: string; transactionRef?: string; paidAt?: string };
 type Pack = { id: string; name: string; campus_id?: string; class_id?: string; campusId?: string; classId?: string };
 type VoucherItem = { title?: string; quantity: number; unit_price: number; line_total: number };
 type Voucher = {
@@ -29,14 +31,16 @@ type Voucher = {
   kuickpayCharge?: number;
   studentCourseStatus?: string | null;
   items: VoucherItem[];
+  payments?: Payment[];
 };
 
 export default function CourseVouchers() {
   const { t } = useI18n();
   const [campuses, setCampuses] = useState<Campus[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
-  const [books, setBooks] = useState<Book[]>([]);
   const [packs, setPacks] = useState<Pack[]>([]);
+  const [packLines, setPackLines] = useState<PackLine[]>([]);
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [pickedStudent, setPickedStudent] = useState<SuggestedStudent | null>(null);
   const [form, setForm] = useState({
@@ -48,21 +52,43 @@ export default function CourseVouchers() {
     studentId: '',
     packId: '',
     dueDate: '',
-    bookId: '',
-    quantity: 1,
   });
-  const [custom, setCustom] = useState<Array<{ bookId: string; title: string; quantity: number }>>([]);
   const [pay, setPay] = useState<{ id: string; amount: number; method: string; transactionRef: string } | null>(null);
 
-  const load = async () => setVouchers(await bookstoreService.fetchCourseVouchers());
+  const load = async () => {
+    const user = getStoredUser();
+    const scope = user ? getUserCampusScope(user) : null;
+    setVouchers(await bookstoreService.fetchCourseVouchers(scope || undefined));
+  };
 
   useEffect(() => {
-    dataService.fetchCampuses().then(setCampuses).catch(() => undefined);
+    const user = getStoredUser();
+    dataService.fetchCampuses().then((rows) => {
+      const allowed = user ? campusesForUser(user, rows) : rows;
+      setCampuses(rows);
+      setForm((current) => ({ ...current, campusId: current.campusId || (user && getUserCampusScope(user)) || allowed[0]?.id || '' }));
+    }).catch(() => undefined);
     dataService.fetchClasses().then(setClasses).catch(() => undefined);
-    bookstoreService.fetchBooks({ limit: 400 }).then((r) => setBooks(r.data || [])).catch(() => undefined);
     bookstoreService.fetchPacks().then((rows) => setPacks(Array.isArray(rows) ? rows : [])).catch(() => undefined);
     void load().catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!form.packId) {
+      setPackLines([]);
+      setChecked({});
+      return;
+    }
+    bookstoreService.fetchPackItems(form.packId, form.academicSession).then((rows: PackLine[]) => {
+      setPackLines(rows);
+      const next: Record<string, boolean> = {};
+      rows.forEach((row) => { next[row.bookId] = true; });
+      setChecked(next);
+    }).catch(() => {
+      setPackLines([]);
+      setChecked({});
+    });
+  }, [form.packId, form.academicSession]);
 
   const classOptions = useMemo(
     () => classes.filter((c) => !form.campusId || c.campusId === form.campusId),
@@ -75,15 +101,21 @@ export default function CourseVouchers() {
   });
 
   const create = async () => {
+    const selected = packLines.filter((line) => checked[line.bookId]);
+    if (!form.packId || selected.length === 0) {
+      toast.error('Choose the class set and keep at least one title checked');
+      return;
+    }
+    const full = selected.length === packLines.length;
     try {
       const result = await bookstoreService.createCourseVoucher({
         ...form,
-        packId: form.mode === 'full' ? form.packId : null,
+        mode: full ? 'full' : 'custom',
+        packId: full ? form.packId : null,
         studentId: form.kind === 'bulk' ? undefined : form.studentId,
-        items: form.mode === 'custom' ? custom.map((line) => ({ bookId: line.bookId, quantity: line.quantity })) : undefined,
+        items: full ? undefined : selected.map((line) => ({ bookId: line.bookId, quantity: line.quantity })),
       });
       toast.success(`${result.count} voucher(s) created`);
-      if (result.stockAlert) toast.warning(result.stockAlert);
       await load();
     } catch (err) {
       toast.error(apiError(err, 'Could not create voucher'));
@@ -125,16 +157,8 @@ export default function CourseVouchers() {
               {kind === 'bulk' ? 'Bulk admission' : kind === 'individual' ? 'Individual student' : 'Existing student'}
             </button>
           ))}
-          <button type="button" className={form.mode === 'full' ? 'vibrant-btn-primary' : 'vibrant-btn-secondary'} onClick={() => setForm((f) => ({ ...f, mode: 'full' }))}>Full course</button>
-          <button type="button" className={form.mode === 'custom' ? 'vibrant-btn-primary' : 'vibrant-btn-secondary'} onClick={() => setForm((f) => ({ ...f, mode: 'custom' }))}>Customize</button>
         </div>
-        <p className="text-xs text-slate-500">
-          {form.kind === 'bulk'
-            ? 'Bulk admission creates one voucher for every enrolled admission in this class that does not already have an open course voucher.'
-            : form.mode === 'full'
-            ? 'Full course issues every title in the class pack, in the client course-list order.'
-            : 'Customize issues only the titles on this voucher, so a partial set cannot be treated as a full course.'}
-        </p>
+        <p className="text-xs text-slate-500">The class set starts fully checked. Uncheck a book or register to leave it off this voucher. Extra and shuffled stock cannot be sold.</p>
         <div className="grid md:grid-cols-4 gap-3">
           <input className="vibrant-input" value={form.academicSession} onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))} />
           <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value, classId: '' }))}>
@@ -147,33 +171,23 @@ export default function CourseVouchers() {
           </select>
           <input type="date" className="vibrant-input" value={form.dueDate} onChange={(e) => setForm((f) => ({ ...f, dueDate: e.target.value }))} />
         </div>
-        {form.mode === 'full' && (
-          <select className="vibrant-input" value={form.packId} onChange={(e) => setForm((f) => ({ ...f, packId: e.target.value }))}>
-            <option value="">Class course pack</option>
-            {packOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        )}
-        {form.mode === 'custom' && (
-          <div className="flex flex-wrap gap-2 items-end">
-            <select className="vibrant-input" value={form.bookId} onChange={(e) => setForm((f) => ({ ...f, bookId: e.target.value }))}>
-              <option value="">Title</option>
-              {books.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
-            </select>
-            <input type="number" min={1} className="vibrant-input w-24" value={form.quantity} onChange={(e) => setForm((f) => ({ ...f, quantity: Number(e.target.value) }))} />
-            <button
-              type="button"
-              className="vibrant-btn-secondary"
-              onClick={() => {
-                const book = books.find((b) => b.id === form.bookId);
-                if (!book) return;
-                setCustom((lines) => [...lines.filter((l) => l.bookId !== book.id), { bookId: book.id, title: book.title, quantity: form.quantity }]);
-              }}
-            >
-              Add title
-            </button>
-            <p className="text-sm">{custom.map((l) => `${l.title} × ${l.quantity}`).join(', ') || 'No custom titles yet'}</p>
-          </div>
-        )}
+        <select className="vibrant-input" value={form.packId} onChange={(e) => setForm((f) => ({ ...f, packId: e.target.value }))}>
+          <option value="">Class course pack</option>
+          {packOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <div className="space-y-2">
+          {packLines.map((line) => (
+            <label key={line.bookId} className="flex items-center gap-3 text-sm">
+              <input
+                type="checkbox"
+                checked={checked[line.bookId] !== false}
+                onChange={(e) => setChecked((current) => ({ ...current, [line.bookId]: e.target.checked }))}
+              />
+              <span className="font-semibold">{line.title}</span>
+              <span className="text-slate-400">× {line.quantity}{line.sellingPrice != null ? ` · ${money(line.sellingPrice)}` : ''}</span>
+            </label>
+          ))}
+        </div>
         {form.kind !== 'bulk' && (
           <StudentSuggestField
             includeInactive={form.kind !== 'existing'}
@@ -221,6 +235,13 @@ export default function CourseVouchers() {
               </div>
             </div>
             <p className="text-sm">{voucher.items.map((item) => `${item.title} × ${item.quantity}`).join(' · ')}</p>
+            {(voucher.payments || []).length > 0 && (
+              <div className="text-xs text-slate-500 space-y-1">
+                {(voucher.payments || []).map((payment, index) => (
+                  <p key={`${payment.paidAt}-${index}`}>Course ledger · {payment.method} · {money(payment.amount)}{payment.transactionRef ? ` · ${payment.transactionRef}` : ''}</p>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               {voucher.payment_status !== 'paid' && voucher.issue_status !== 'issued' && (
                 <button

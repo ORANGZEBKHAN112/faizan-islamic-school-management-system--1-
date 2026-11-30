@@ -9,6 +9,8 @@ import {
   createCourseVouchers,
   createPurchaseOrder,
   createStockAdjustment,
+  deleteProjection,
+  dispatchDemands,
   issueCourseVoucher,
   listAdjustments,
   listClassInventory,
@@ -18,6 +20,7 @@ import {
   listPurchaseOrders,
   listReceiving,
   listStockHistory,
+  moveClassExtra,
   postWarehouseDispatch,
   reconciliationReport,
   recordVoucherPayment,
@@ -27,6 +30,7 @@ import {
   reportSales,
   reportTransfers,
   saveProjection,
+  submitProjections,
   verifyReceivingItem,
 } from "./courseFlow.js";
 import { applyCourseMasterToCampus, listCourseMaster } from "./courseMaster.js";
@@ -126,6 +130,67 @@ export function registerCourseSellingRoutes(app: Express, deps: BookstoreRouteDe
     }
   });
 
+  app.post("/api/bookstore/course/projections/:id/delete", c, async (req, res) => {
+    try {
+      const db = await pool();
+      if (!db) return res.status(503).json({ message: "Database unavailable" });
+      res.json(await deleteProjection(db, String(req.params.id)));
+    } catch (err) {
+      sendCourseError(res, err, sendServerError, "Error removing demand");
+    }
+  });
+
+  app.post("/api/bookstore/course/demands/submit", c, async (req, res) => {
+    try {
+      const db = await pool();
+      if (!db) return res.status(503).json({ message: "Database unavailable" });
+      const body = req.body || {};
+      res.json(await submitProjections(db, {
+        academicSession: body.academicSession,
+        campusId: body.campusId,
+        classId: body.classId,
+      }));
+    } catch (err) {
+      sendCourseError(res, err, sendServerError, "Error submitting demand");
+    }
+  });
+
+  app.post("/api/bookstore/course/demands/dispatch", c, async (req, res) => {
+    try {
+      const db = await pool();
+      if (!db) return res.status(503).json({ message: "Database unavailable" });
+      const auth = await loadAuthUser(req);
+      if (!auth) return res.status(401).json({ message: "Unauthorized" });
+      const body = req.body || {};
+      const created = await dispatchDemands(db, {
+        items: body.items || [],
+        invoiceRef: body.invoiceRef,
+        notes: body.notes,
+        createdBy: auth.id,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      sendCourseError(res, err, sendServerError, "Error sending demand");
+    }
+  });
+
+  app.post("/api/bookstore/course/inventory/extra", u, async (req, res) => {
+    try {
+      const db = await pool();
+      if (!db) return res.status(503).json({ message: "Database unavailable" });
+      const body = req.body || {};
+      res.json(await moveClassExtra(db, {
+        campusId: String(body.campusId || ""),
+        classId: String(body.classId || ""),
+        bookId: String(body.bookId || ""),
+        quantity: Number(body.quantity),
+        direction: body.direction === "to_stock" ? "to_stock" : "to_extra",
+      }));
+    } catch (err) {
+      sendCourseError(res, err, sendServerError, "Error moving extra stock");
+    }
+  });
+
   app.get("/api/bookstore/course/purchase-orders", v, async (_req, res) => {
     try {
       const db = await pool();
@@ -200,9 +265,14 @@ export function registerCourseSellingRoutes(app: Express, deps: BookstoreRouteDe
       if (!db) return res.status(503).json({ message: "Database unavailable" });
       const auth = await loadAuthUser(req);
       if (!auth) return res.status(401).json({ message: "Unauthorized" });
+      const body = req.body || {};
+      const qtyGood = body.qtyGood != null ? Number(body.qtyGood) : Number(body.qtyReceived);
       const result = await verifyReceivingItem(db, {
         itemId: String(req.params.itemId),
-        qtyReceived: Number(req.body?.qtyReceived),
+        qtyGood,
+        qtyDamaged: Number(body.qtyDamaged || 0),
+        qtyMissing: body.qtyMissing == null ? undefined : Number(body.qtyMissing),
+        comment: body.comment,
         performedBy: auth.id,
       });
       res.json(result);

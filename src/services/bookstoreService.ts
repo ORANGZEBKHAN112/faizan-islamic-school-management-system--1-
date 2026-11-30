@@ -9,10 +9,10 @@ export const bookstoreService = {
       params?.activeOnly === false ? { ...params, activeOnly: '0' } : params;
     return api.get('/bookstore/books', { params: query }).then((r) => r.data);
   },
-  fetchPrices(academicSession: string, bookIds: string[]) {
-    return api
-      .get('/bookstore/prices', { params: { academicSession, bookIds: bookIds.join(',') } })
-      .then((r) => r.data);
+  fetchPrices(academicSession: string, bookIds?: string[]) {
+    const params: { academicSession: string; bookIds?: string } = { academicSession };
+    if (bookIds?.length) params.bookIds = bookIds.join(',');
+    return api.get('/bookstore/prices', { params }).then((r) => r.data);
   },
   createBook(payload: Record<string, unknown>) {
     return api.post('/bookstore/books', payload).then((r) => r.data);
@@ -86,7 +86,7 @@ export const bookstoreService = {
   createTransfer(payload: Record<string, unknown>) {
     return api.post('/bookstore/stock-transfers', payload).then((r) => r.data);
   },
-  updateTransferStatus(id: string, status: string, items?: Array<{ itemId: string; qtyReceived: number }>) {
+  updateTransferStatus(id: string, status: string, items?: Array<{ itemId: string; qtyGood?: number; qtyDamaged?: number; qtyMissing?: number; qtyReceived?: number; comment?: string }>) {
     return api.patch(`/bookstore/stock-transfers/${id}/status`, { status, items }).then((r) => r.data);
   },
   saveProjection(payload: Record<string, unknown>) {
@@ -110,8 +110,20 @@ export const bookstoreService = {
   fetchReceiving(campusId?: string) {
     return api.get('/bookstore/course/receiving', { params: campusId ? { campusId } : {} }).then((r) => r.data);
   },
-  verifyReceiving(itemId: string, qtyReceived: number) {
-    return api.post(`/bookstore/course/receiving/${itemId}/verify`, { qtyReceived }).then((r) => r.data);
+  verifyReceiving(itemId: string, payload: { qtyGood: number; qtyDamaged: number; qtyMissing: number; comment?: string }) {
+    return api.post(`/bookstore/course/receiving/${itemId}/verify`, payload).then((r) => r.data);
+  },
+  submitDemand(payload: { academicSession: string; campusId: string; classId: string }) {
+    return api.post('/bookstore/course/demands/submit', payload).then((r) => r.data);
+  },
+  dispatchDemands(payload: { invoiceRef?: string; notes?: string; items: Array<{ projectionId: string; qty: number }> }) {
+    return api.post('/bookstore/course/demands/dispatch', payload).then((r) => r.data);
+  },
+  deleteProjection(id: string) {
+    return api.post(`/bookstore/course/projections/${id}/delete`, {}).then((r) => r.data);
+  },
+  moveExtra(payload: { campusId: string; classId: string; bookId: string; quantity: number; direction: 'to_extra' | 'to_stock' }) {
+    return api.post('/bookstore/course/inventory/extra', payload).then((r) => r.data);
   },
   createCourseVoucher(payload: Record<string, unknown>) {
     return api.post('/bookstore/course/vouchers', payload).then((r) => r.data);

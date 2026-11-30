@@ -3,7 +3,7 @@ import type { ConnectionPool } from "mssql";
 import crypto from "crypto";
 import sql from "mssql";
 import { availableStock, postInventoryMovement } from "./ledger.js";
-import { BookPricingError, assertValidSessionLabel, resolveBookPricesForSession } from "./pricing.js";
+import { BookPricingError, assertValidSessionLabel, listBookPricesForSession, resolveBookPricesForSession } from "./pricing.js";
 import {
   computeEnrollmentDemand,
   createStockReservation,
@@ -15,7 +15,7 @@ import {
 } from "./salesLogic.js";
 import { ensureBookCatalog, ensureBookstoreSchema, seedBookstoreStores } from "./schema.js";
 import { registerCourseSellingRoutes } from "./courseRoutes.js";
-import { adjustClassBalance } from "./courseFlow.js";
+import { adjustClassBalance, adjustClassExtra } from "./courseFlow.js";
 import {
   approveBookReturn,
   BookstoreFlowError,
@@ -632,8 +632,8 @@ export function registerBookstoreRoutes(app: Express, deps: BookstoreRouteDeps):
       if (!pool) return res.status(503).json({ message: "Database unavailable" });
       const session = String(req.query.academicSession || "");
       const rawIds = String(req.query.bookIds || "").split(",").map((s) => s.trim()).filter(Boolean);
-      const map = await resolveBookPricesForSession(pool, session, rawIds);
-      res.json([...map.values()]);
+      const rows = await listBookPricesForSession(pool, session, rawIds.length ? rawIds : undefined);
+      res.json(rows);
     } catch (err) {
       const pe = pricingErrorResponse(res, err);
       if (pe) return pe;
@@ -738,7 +738,9 @@ export function registerBookstoreRoutes(app: Express, deps: BookstoreRouteDeps):
         WHERE i.pack_id = @packId
       `);
       const bookIds = items.recordset.map((r: { bookId: string }) => String(r.bookId));
-      const prices = await resolveBookPricesForSession(pool, session, bookIds);
+      const prices = new Map(
+        (await listBookPricesForSession(pool, session, bookIds)).map((row) => [row.bookId, row])
+      );
       res.json(
         items.recordset.map((r: { bookId: string; quantity: number; title: string; id: string }) => ({
           ...r,
@@ -970,24 +972,53 @@ export function registerBookstoreRoutes(app: Express, deps: BookstoreRouteDeps):
             VALUES (@id, @fromStoreId, @toStoreId, @session, 'draft', @notes, @reason, @createdBy)
           `);
         for (const it of Array.isArray(items) ? items : []) {
+          const qty = Number(it.qtyRequested) || 0;
+          if (!(qty > 0)) throw new Error("Quantity must be greater than zero");
+          if (!it.classId || !it.bookId) throw new Error("Class and title are required");
           await tx.request()
             .input("id", crypto.randomUUID())
             .input("transferId", id)
             .input("bookId", it.bookId)
-            .input("classId", it.classId || null)
-            .input("qty", Number(it.qtyRequested) || 0)
+            .input("classId", it.classId)
+            .input("qty", qty)
             .query(`
-              INSERT INTO BookStockTransferItems (id, transfer_id, book_id, class_id, qty_requested)
-              VALUES (@id, @transferId, @bookId, @classId, @qty)
+              INSERT INTO BookStockTransferItems (id, transfer_id, book_id, class_id, qty_requested, qty_dispatched)
+              VALUES (@id, @transferId, @bookId, @classId, @qty, @qty)
             `);
+          const fromCampus = await tx.request().input("storeId", fromStoreId).query(`
+            SELECT campus_id FROM BookstoreStores WHERE id = @storeId
+          `);
+          const fromCampusId = fromCampus.recordset[0]?.campus_id ? String(fromCampus.recordset[0].campus_id) : "";
+          if (!fromCampusId) throw new Error("Source campus store is not set up");
+          await adjustClassExtra(tx, fromCampusId, String(it.classId), String(it.bookId), -qty);
+          await postInventoryMovement(pool, {
+            storeId: fromStoreId,
+            bookId: String(it.bookId),
+            campusId: fromCampusId,
+            txnType: "transfer_dispatch",
+            qtyDelta: -qty,
+            docType: "stock_transfer",
+            docId: id,
+            reason: reason || "Course shuffling",
+            performedBy: authUser?.id,
+          }, tx);
         }
+        await tx.request().input("id", id).input("by", authUser?.id ?? null).query(`
+          UPDATE BookStockTransfers
+          SET status = 'dispatched', locked_from_extra = 1, dispatched_at = SYSUTCDATETIME(), dispatched_by = @by
+          WHERE id = @id
+        `);
         await tx.commit();
       } catch (e) {
         await tx.rollback();
         throw e;
       }
-      res.status(201).json({ id, message: "Transfer draft created" });
+      res.status(201).json({ id, message: "Shuffle sent and locked" });
     } catch (err) {
+      const message = err instanceof Error ? err.message : "Error creating transfer";
+      if (/extra|Insufficient stock|Class and title|Quantity/i.test(message)) {
+        return res.status(409).json({ message });
+      }
       sendServerError(res, err, "Error creating transfer");
     }
   });
@@ -1011,6 +1042,9 @@ export function registerBookstoreRoutes(app: Express, deps: BookstoreRouteDeps):
       const items = await pool.request().input("id", id).query(`SELECT * FROM BookStockTransferItems WHERE transfer_id = @id`);
 
       if (status === "dispatched") {
+        if (transfer.locked_from_extra === true || transfer.locked_from_extra === 1) {
+          return res.status(409).json({ message: "This shuffle is already on the way" });
+        }
         const fromCampus = await pool.request().input("storeId", transfer.from_store_id).query(`
           SELECT campus_id FROM BookstoreStores WHERE id = @storeId
         `);
@@ -1066,42 +1100,78 @@ export function registerBookstoreRoutes(app: Express, deps: BookstoreRouteDeps):
           SELECT campus_id FROM BookstoreStores WHERE id = @storeId
         `);
         const toCampusId = toCampus.recordset[0]?.campus_id ? String(toCampus.recordset[0].campus_id) : null;
-        const receivedByItem = new Map<string, number>();
+        const receivedByItem = new Map<string, { good: number; damaged: number; missing: number; comment: string | null }>();
         if (Array.isArray(req.body?.items)) {
-          for (const line of req.body.items as Array<{ itemId?: string; qtyReceived?: number }>) {
-            if (line?.itemId) receivedByItem.set(String(line.itemId), Number(line.qtyReceived));
+          for (const line of req.body.items as Array<{ itemId?: string; qtyReceived?: number; qtyGood?: number; qtyDamaged?: number; qtyMissing?: number; comment?: string }>) {
+            if (!line?.itemId) continue;
+            const good = line.qtyGood != null ? Number(line.qtyGood) : Number(line.qtyReceived);
+            receivedByItem.set(String(line.itemId), {
+              good,
+              damaged: Number(line.qtyDamaged || 0),
+              missing: line.qtyMissing == null ? Number.NaN : Number(line.qtyMissing),
+              comment: line.comment || null,
+            });
           }
         }
+        const locked = transfer.locked_from_extra === true || transfer.locked_from_extra === 1;
         const tx = new sql.Transaction(pool);
         await tx.begin();
         try {
           for (const it of items.recordset) {
             const dispatchedQty = Number(it.qty_dispatched || it.qty_requested);
-            const receivedQty = receivedByItem.has(String(it.id))
-              ? Number(receivedByItem.get(String(it.id)))
-              : dispatchedQty;
-            if (!(receivedQty >= 0) || receivedQty - dispatchedQty > 0.0001) {
-              throw new Error("Received quantity cannot exceed dispatched quantity");
+            const entered = receivedByItem.get(String(it.id));
+            const good = entered ? entered.good : dispatchedQty;
+            const damaged = entered ? entered.damaged : 0;
+            const missing = entered && Number.isFinite(entered.missing) ? entered.missing : dispatchedQty - good - damaged;
+            if (good < 0 || damaged < 0 || missing < -0.0001) throw new Error("Received quantities cannot be negative");
+            if (Math.abs(good + damaged + missing - dispatchedQty) > 0.001) {
+              throw new Error("Good, damaged, and missing must add up to the shuffled quantity");
             }
-            await postInventoryMovement(pool, {
-              storeId: transfer.to_store_id,
-              bookId: it.book_id,
-              campusId: toCampusId,
-              txnType: "transfer_receive",
-              qtyDelta: receivedQty,
-              inTransitDelta: -dispatchedQty,
-              docType: "stock_transfer",
-              docId: id,
-              reason: transfer.reason || "Course shuffling",
-              performedBy: authUser.id,
-            }, tx);
-            if (toCampusId && it.class_id && receivedQty > 0) {
-              await adjustClassBalance(tx, toCampusId, String(it.class_id), String(it.book_id), receivedQty, 0);
+            if (locked) {
+              if (toCampusId && it.class_id && (good > 0 || damaged > 0)) {
+                await adjustClassBalance(tx, toCampusId, String(it.class_id), String(it.book_id), good, damaged);
+              }
+              if (good > 0) {
+                await postInventoryMovement(pool, {
+                  storeId: transfer.to_store_id,
+                  bookId: it.book_id,
+                  campusId: toCampusId,
+                  txnType: "transfer_receive",
+                  qtyDelta: good,
+                  docType: "stock_transfer",
+                  docId: id,
+                  reason: entered?.comment || transfer.reason || "Course shuffling",
+                  performedBy: authUser.id,
+                }, tx);
+              }
+            } else {
+              await postInventoryMovement(pool, {
+                storeId: transfer.to_store_id,
+                bookId: it.book_id,
+                campusId: toCampusId,
+                txnType: "transfer_receive",
+                qtyDelta: good,
+                inTransitDelta: -dispatchedQty,
+                docType: "stock_transfer",
+                docId: id,
+                reason: transfer.reason || "Course shuffling",
+                performedBy: authUser.id,
+              }, tx);
+              if (toCampusId && it.class_id && good > 0) {
+                await adjustClassBalance(tx, toCampusId, String(it.class_id), String(it.book_id), good, damaged);
+              }
             }
             await tx.request()
               .input("itemId", it.id)
-              .input("qty", receivedQty)
-              .query(`UPDATE BookStockTransferItems SET qty_received = @qty WHERE id = @itemId`);
+              .input("qty", good)
+              .input("damaged", damaged)
+              .input("missing", missing)
+              .input("comment", entered?.comment || null)
+              .query(`
+                UPDATE BookStockTransferItems
+                SET qty_received = @qty, qty_damaged = @damaged, qty_missing = @missing, comment = @comment
+                WHERE id = @itemId
+              `);
           }
           await tx.request().input("id", id).input("by", authUser.id).query(`
             UPDATE BookStockTransfers SET status = 'received', received_at = SYSUTCDATETIME(), received_by = @by WHERE id = @id
@@ -1114,6 +1184,48 @@ export function registerBookstoreRoutes(app: Express, deps: BookstoreRouteDeps):
         return res.json({ message: "Transfer received" });
       }
 
+      if (status === "cancelled") {
+        if (String(transfer.status) === "received") {
+          return res.status(409).json({ message: "A received shuffle cannot be cancelled" });
+        }
+        const locked = transfer.locked_from_extra === true || transfer.locked_from_extra === 1;
+        if (locked && String(transfer.status) === "dispatched") {
+          const fromCampus = await pool.request().input("storeId", transfer.from_store_id).query(`
+            SELECT campus_id FROM BookstoreStores WHERE id = @storeId
+          `);
+          const fromCampusId = fromCampus.recordset[0]?.campus_id ? String(fromCampus.recordset[0].campus_id) : "";
+          const tx = new sql.Transaction(pool);
+          await tx.begin();
+          try {
+            for (const it of items.recordset) {
+              const qty = Number(it.qty_dispatched || it.qty_requested);
+              if (fromCampusId && it.class_id) {
+                await adjustClassExtra(tx, fromCampusId, String(it.class_id), String(it.book_id), qty);
+              }
+              await postInventoryMovement(pool, {
+                storeId: transfer.from_store_id,
+                bookId: it.book_id,
+                campusId: fromCampusId || null,
+                txnType: "transfer_cancel",
+                qtyDelta: qty,
+                docType: "stock_transfer",
+                docId: id,
+                reason: "Shuffle cancelled",
+                performedBy: authUser.id,
+              }, tx);
+            }
+            await tx.request().input("id", id).query(`UPDATE BookStockTransfers SET status = 'cancelled' WHERE id = @id`);
+            await tx.commit();
+          } catch (e) {
+            await tx.rollback();
+            throw e;
+          }
+          return res.json({ message: "Shuffle cancelled and extra stock restored" });
+        }
+        await pool.request().input("id", id).query(`UPDATE BookStockTransfers SET status = 'cancelled' WHERE id = @id`);
+        return res.json({ message: "Transfer cancelled" });
+      }
+
       if (status === "submitted") {
         await pool.request().input("id", id).query(`
           UPDATE BookStockTransfers SET status = 'submitted', submitted_at = SYSUTCDATETIME() WHERE id = @id
@@ -1121,10 +1233,6 @@ export function registerBookstoreRoutes(app: Express, deps: BookstoreRouteDeps):
       } else if (status === "approved") {
         await pool.request().input("id", id).input("by", authUser.id).query(`
           UPDATE BookStockTransfers SET status = 'approved', approved_at = SYSUTCDATETIME(), approved_by = @by WHERE id = @id
-        `);
-      } else if (status === "cancelled") {
-        await pool.request().input("id", id).query(`
-          UPDATE BookStockTransfers SET status = 'cancelled' WHERE id = @id
         `);
       }
       res.json({ message: `Transfer ${status}` });

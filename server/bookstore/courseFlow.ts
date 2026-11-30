@@ -121,6 +121,94 @@ export async function adjustClassBalance(
     `);
 }
 
+export async function adjustClassExtra(
+  tx: Transaction,
+  campusId: string,
+  classId: string,
+  bookId: string,
+  extraDelta: number
+): Promise<void> {
+  const sel = await tx.request()
+    .input("campusId", campusId)
+    .input("classId", classId)
+    .input("bookId", bookId)
+    .query(`
+      SELECT id, COALESCE(extra_qty, 0) AS extraQty
+      FROM CourseClassBalances WITH (UPDLOCK, ROWLOCK)
+      WHERE campus_id = @campusId AND class_id = @classId AND book_id = @bookId
+    `);
+  const row = sel.recordset[0] as { id: string; extraQty: number } | undefined;
+  const next = (row ? Number(row.extraQty) : 0) + extraDelta;
+  if (next < -0.0001) {
+    throw new CourseFlowError(409, "INSUFFICIENT_EXTRA", "Not enough extra stock for this shuffle");
+  }
+  if (!row) {
+    await tx.request()
+      .input("id", crypto.randomUUID())
+      .input("campusId", campusId)
+      .input("classId", classId)
+      .input("bookId", bookId)
+      .input("extra", next)
+      .query(`
+        INSERT INTO CourseClassBalances (id, campus_id, class_id, book_id, on_hand, extra_qty, damaged)
+        VALUES (@id, @campusId, @classId, @bookId, 0, @extra, 0)
+      `);
+    return;
+  }
+  await tx.request()
+    .input("id", row.id)
+    .input("extra", next)
+    .query(`
+      UPDATE CourseClassBalances SET extra_qty = @extra, updated_at = SYSUTCDATETIME() WHERE id = @id
+    `);
+}
+
+export async function moveClassExtra(
+  pool: ConnectionPool,
+  input: { campusId: string; classId: string; bookId: string; quantity: number; direction: "to_extra" | "to_stock" }
+) {
+  if (!(input.quantity > 0)) throw new CourseFlowError(400, "BAD_QTY", "Quantity must be greater than zero");
+  if (input.direction !== "to_extra" && input.direction !== "to_stock") {
+    throw new CourseFlowError(400, "BAD_DIRECTION", "Choose extra or sellable stock");
+  }
+  const tx = new sql.Transaction(pool);
+  await tx.begin();
+  try {
+    const sel = await tx.request()
+      .input("campusId", input.campusId)
+      .input("classId", input.classId)
+      .input("bookId", input.bookId)
+      .query(`
+        SELECT id, on_hand AS onHand, COALESCE(extra_qty, 0) AS extraQty
+        FROM CourseClassBalances WITH (UPDLOCK, ROWLOCK)
+        WHERE campus_id = @campusId AND class_id = @classId AND book_id = @bookId
+      `);
+    const row = sel.recordset[0] as { id: string; onHand: number; extraQty: number } | undefined;
+    if (!row) throw new CourseFlowError(409, "NO_STOCK", "This title has no campus stock yet");
+    const onHand = Number(row.onHand);
+    const extra = Number(row.extraQty);
+    const qty = input.quantity;
+    const nextOn = input.direction === "to_extra" ? onHand - qty : onHand + qty;
+    const nextExtra = input.direction === "to_extra" ? extra + qty : extra - qty;
+    if (nextOn < -0.0001) throw new CourseFlowError(409, "INSUFFICIENT_CLASS_STOCK", "Not enough sellable stock to mark as extra");
+    if (nextExtra < -0.0001) throw new CourseFlowError(409, "INSUFFICIENT_EXTRA", "Not enough extra stock to move back");
+    await tx.request()
+      .input("id", row.id)
+      .input("onHand", nextOn)
+      .input("extra", nextExtra)
+      .query(`
+        UPDATE CourseClassBalances
+        SET on_hand = @onHand, extra_qty = @extra, updated_at = SYSUTCDATETIME()
+        WHERE id = @id
+      `);
+    await tx.commit();
+  } catch (e) {
+    await tx.rollback();
+    throw e;
+  }
+  return { ok: true };
+}
+
 async function campusStore(pool: ConnectionPool, campusId: string): Promise<string> {
   const r = await pool.request().input("campusId", campusId).query(`
     SELECT id FROM BookstoreStores WHERE campus_id = @campusId AND store_type = 'campus' AND is_active = 1
@@ -161,7 +249,24 @@ export async function saveProjection(
     throw new CourseFlowError(400, "MISSING_FIELDS", "Campus, class, and title are required");
   }
   if (!(input.quantity > 0)) throw new CourseFlowError(400, "BAD_QTY", "Quantity must be greater than zero");
-  const id = crypto.randomUUID();
+  const existing = await pool.request()
+    .input("session", session)
+    .input("campusId", input.campusId)
+    .input("classId", input.classId)
+    .input("bookId", input.bookId)
+    .query(`
+      SELECT id, status, quantity, COALESCE(qty_dispatched, 0) AS qtyDispatched
+      FROM CourseProjections
+      WHERE academic_session = @session AND campus_id = @campusId AND class_id = @classId AND book_id = @bookId
+    `);
+  const row = existing.recordset[0] as { id: string; status: string; qtyDispatched: number } | undefined;
+  if (row && String(row.status) !== "draft") {
+    throw new CourseFlowError(409, "DEMAND_LOCKED", "Submitted demand cannot be edited. Ask the master user if a new demand is needed.");
+  }
+  if (row && input.quantity + 0.0001 < num(row.qtyDispatched)) {
+    throw new CourseFlowError(409, "BELOW_SENT", "Demand cannot be less than the quantity already sent");
+  }
+  const id = row ? String(row.id) : crypto.randomUUID();
   await pool.request()
     .input("id", id)
     .input("session", session)
@@ -175,11 +280,76 @@ export async function saveProjection(
       MERGE CourseProjections AS t
       USING (SELECT @session AS academic_session, @campusId AS campus_id, @classId AS class_id, @bookId AS book_id) AS s
       ON t.academic_session = s.academic_session AND t.campus_id = s.campus_id AND t.class_id = s.class_id AND t.book_id = s.book_id
-      WHEN MATCHED THEN UPDATE SET quantity = @qty, notes = @notes
-      WHEN NOT MATCHED THEN INSERT (id, academic_session, campus_id, class_id, book_id, quantity, notes, created_by)
-        VALUES (@id, @session, @campusId, @classId, @bookId, @qty, @notes, @by);
+      WHEN MATCHED AND t.status = 'draft' THEN UPDATE SET quantity = @qty, notes = @notes
+      WHEN NOT MATCHED THEN INSERT (id, academic_session, campus_id, class_id, book_id, quantity, qty_dispatched, status, notes, created_by)
+        VALUES (@id, @session, @campusId, @classId, @bookId, @qty, 0, 'draft', @notes, @by);
     `);
   return { id };
+}
+
+export async function deleteProjection(pool: ConnectionPool, id: string) {
+  const existing = await pool.request().input("id", id).query(`
+    SELECT status, COALESCE(qty_dispatched, 0) AS qtyDispatched FROM CourseProjections WHERE id = @id
+  `);
+  const row = existing.recordset[0];
+  if (!row) throw new CourseFlowError(404, "NOT_FOUND", "Demand line not found");
+  if (String(row.status) !== "draft" || num(row.qtyDispatched) > 0) {
+    throw new CourseFlowError(409, "DEMAND_LOCKED", "Only a draft demand can be removed");
+  }
+  await pool.request().input("id", id).query(`DELETE FROM CourseProjections WHERE id = @id AND status = 'draft'`);
+  return { deleted: true };
+}
+
+export async function submitProjections(
+  pool: ConnectionPool,
+  input: { academicSession: string; campusId: string; classId: string }
+) {
+  const session = assertValidSessionLabel(input.academicSession);
+  const result = await pool.request()
+    .input("session", session)
+    .input("campusId", input.campusId)
+    .input("classId", input.classId)
+    .query(`
+      UPDATE CourseProjections
+      SET status = 'submitted'
+      WHERE academic_session = @session AND campus_id = @campusId AND class_id = @classId AND status = 'draft'
+    `);
+  if (!result.rowsAffected[0]) {
+    throw new CourseFlowError(400, "NOTHING_TO_SUBMIT", "Save a draft demand before submitting");
+  }
+  return { submitted: result.rowsAffected[0] };
+}
+
+export async function dispatchDemands(
+  pool: ConnectionPool,
+  input: {
+    items: Array<{ projectionId: string; qty: number }>;
+    invoiceRef?: string;
+    notes?: string;
+    createdBy: string;
+  }
+) {
+  const requested = (input.items || [])
+    .map((line) => ({ projectionId: String(line.projectionId || ""), qty: num(line.qty) }))
+    .filter((line) => line.projectionId && line.qty > 0);
+  if (requested.length === 0) throw new CourseFlowError(400, "NO_LINES", "Enter a quantity to send");
+  const order = await createPurchaseOrder(pool, {
+    projectionIds: requested.map((line) => line.projectionId),
+    quantities: Object.fromEntries(requested.map((line) => [line.projectionId, line.qty])),
+    notes: input.notes,
+    createdBy: input.createdBy,
+  });
+  const poItems = await pool.request().input("id", order.id).query(`
+    SELECT id, quantity FROM CoursePurchaseOrderItems WHERE po_id = @id
+  `);
+  const dispatch = await postWarehouseDispatch(pool, {
+    poId: order.id,
+    invoiceRef: input.invoiceRef,
+    notes: input.notes,
+    items: poItems.recordset.map((row) => ({ poItemId: String(row.id), qtyDispatched: num(row.quantity) })),
+    createdBy: input.createdBy,
+  });
+  return { ...order, ...dispatch };
 }
 
 export async function listProjections(pool: ConnectionPool, academicSession?: string, campusId?: string) {
@@ -207,7 +377,7 @@ export async function listProjections(pool: ConnectionPool, academicSession?: st
 
 export async function createPurchaseOrder(
   pool: ConnectionPool,
-  input: { projectionIds: string[]; notes?: string; createdBy: string }
+  input: { projectionIds: string[]; quantities?: Record<string, number>; notes?: string; createdBy: string }
 ) {
   const ids = [...new Set((input.projectionIds || []).map(String).filter(Boolean))];
   if (ids.length === 0) throw new CourseFlowError(400, "NO_LINES", "Select at least one projection line");
@@ -222,6 +392,20 @@ export async function createPurchaseOrder(
     WHERE p.id IN (${ids.map((_, i) => `@id${i}`).join(",")})
   `);
   if (lines.recordset.length === 0) throw new CourseFlowError(404, "NOT_FOUND", "Projection lines not found");
+  for (const line of lines.recordset) {
+    const status = String(line.status || "draft");
+    if (status !== "submitted") {
+      throw new CourseFlowError(409, "NOT_SUBMITTED", "Only a submitted campus demand can be sent");
+    }
+    const remaining = num(line.quantity) - num(line.qty_dispatched);
+    const asked = input.quantities?.[String(line.id)];
+    const sendQty = asked == null ? remaining : num(asked);
+    if (!(sendQty > 0)) throw new CourseFlowError(400, "NOTHING_LEFT", "Nothing left to send on a selected demand");
+    if (sendQty - remaining > 0.0001) {
+      throw new CourseFlowError(400, "OVER_DEMAND", "Cannot send more than the campus demanded");
+    }
+    line.sendQty = sendQty;
+  }
   const orderedLines = await sortByCourseMaster(pool, lines.recordset);
   const session = String(orderedLines[0].academic_session);
   if (orderedLines.some((r) => String(r.academic_session) !== session)) {
@@ -256,7 +440,7 @@ export async function createPurchaseOrder(
         .input("campusId", line.campus_id)
         .input("classId", line.class_id)
         .input("bookId", line.book_id)
-        .input("qty", line.quantity)
+        .input("qty", line.sendQty)
         .input("cost", price.unitCost)
         .input("sale", price.sellingPrice)
         .input("sort", order++)
@@ -403,6 +587,23 @@ export async function postWarehouseDispatch(
             @id, @receivingId, @dispatchItemId, @bookId, @classId, @qty, @sort
           )
         `);
+      if (src.projection_id) {
+        const bumped = await tx.request()
+          .input("id", src.projection_id)
+          .input("qty", num(line.qtyDispatched))
+          .query(`
+            UPDATE CourseProjections
+            SET qty_dispatched = COALESCE(qty_dispatched, 0) + @qty,
+                status = CASE
+                  WHEN COALESCE(qty_dispatched, 0) + @qty + 0.0001 >= quantity THEN 'dispatched'
+                  ELSE 'submitted'
+                END
+            WHERE id = @id AND COALESCE(qty_dispatched, 0) + @qty <= quantity + 0.0001
+          `);
+        if (!bumped.rowsAffected[0]) {
+          throw new CourseFlowError(400, "OVER_DEMAND", "Dispatch is more than the campus demand still open");
+        }
+      }
       sort += 1;
     }
     await tx.commit();
@@ -455,9 +656,11 @@ export async function listReceiving(pool: ConnectionPool, campusId?: string) {
 
 export async function verifyReceivingItem(
   pool: ConnectionPool,
-  input: { itemId: string; qtyReceived: number; performedBy: string }
+  input: { itemId: string; qtyGood: number; qtyDamaged?: number; qtyMissing?: number; comment?: string; performedBy: string }
 ) {
-  if (!(input.qtyReceived >= 0)) throw new CourseFlowError(400, "BAD_QTY", "Received quantity cannot be negative");
+  const good = num(input.qtyGood);
+  const damaged = num(input.qtyDamaged);
+  if (good < 0 || damaged < 0) throw new CourseFlowError(400, "BAD_QTY", "Received quantities cannot be negative");
   const row = await pool.request().input("id", input.itemId).query(`
     SELECT i.*, r.campus_id, r.id AS receivingId, d.unit_cost, d.selling_price
     FROM CampusReceivingItems i
@@ -470,33 +673,45 @@ export async function verifyReceivingItem(
   if (item.verified === true || item.verified === 1) {
     throw new CourseFlowError(409, "ALREADY_VERIFIED", "This title is already verified");
   }
+  const requested = num(item.qty_dispatched);
+  const missing = input.qtyMissing == null ? requested - good - damaged : num(input.qtyMissing);
+  if (missing < -0.0001) throw new CourseFlowError(400, "BAD_QTY", "Missing quantity cannot be negative");
+  if (Math.abs(good + damaged + missing - requested) > 0.001) {
+    throw new CourseFlowError(400, "QTY_MISMATCH", "Good, damaged, and missing must add up to the quantity sent");
+  }
   const storeId = await campusStore(pool, String(item.campus_id));
   const tx = new sql.Transaction(pool);
   await tx.begin();
   try {
     await tx.request()
       .input("id", input.itemId)
-      .input("qty", input.qtyReceived)
+      .input("good", good)
+      .input("damaged", damaged)
+      .input("missing", missing)
+      .input("comment", input.comment || null)
       .input("by", input.performedBy)
       .query(`
         UPDATE CampusReceivingItems
-        SET qty_received = @qty, verified = 1, verified_by = @by, verified_at = SYSUTCDATETIME()
+        SET qty_received = @good, qty_good = @good, qty_damaged = @damaged, qty_missing = @missing,
+            comment = @comment, verified = 1, verified_by = @by, verified_at = SYSUTCDATETIME()
         WHERE id = @id AND verified = 0
       `);
-    if (input.qtyReceived > 0) {
+    if (good > 0) {
       await postInventoryMovement(pool, {
         storeId,
         bookId: String(item.book_id),
         campusId: String(item.campus_id),
         txnType: "campus_receive",
-        qtyDelta: input.qtyReceived,
+        qtyDelta: good,
         unitCost: num(item.unit_cost),
         docType: "campus_receiving",
         docId: String(item.receivingId),
-        reason: "Warehouse receipt verified",
+        reason: input.comment || "Warehouse receipt verified",
         performedBy: input.performedBy,
       }, tx);
-      await adjustClassBalance(tx, String(item.campus_id), String(item.class_id), String(item.book_id), input.qtyReceived, 0);
+    }
+    if (good > 0 || damaged > 0) {
+      await adjustClassBalance(tx, String(item.campus_id), String(item.class_id), String(item.book_id), good, damaged);
     }
     const pending = await tx.request().input("receivingId", item.receivingId).query(`
       SELECT
@@ -514,7 +729,7 @@ export async function verifyReceivingItem(
     await tx.rollback();
     throw e;
   }
-  return { verified: true, difference: num(item.qty_dispatched) - input.qtyReceived };
+  return { verified: true, qtyGood: good, qtyDamaged: damaged, qtyMissing: missing };
 }
 
 type VoucherLine = { bookId: string; quantity: number };
@@ -570,12 +785,13 @@ async function resolveVoucherLines(
   return { packId: null, lines };
 }
 
-async function stockAlert(
+async function assertSellableStock(
   pool: ConnectionPool,
   campusId: string,
   classId: string,
-  lines: VoucherLine[]
-): Promise<string | null> {
+  lines: VoucherLine[],
+  copies: number
+): Promise<void> {
   const shortages: string[] = [];
   for (const line of lines) {
     const bal = await pool.request()
@@ -591,11 +807,14 @@ async function stockAlert(
       `);
     const onHand = num(bal.recordset[0]?.onHand);
     const title = String(bal.recordset[0]?.title || "Title");
-    if (onHand + 0.0001 < line.quantity) {
-      shortages.push(`${title}: need ${line.quantity}, available ${onHand}`);
+    const need = line.quantity * copies;
+    if (onHand + 0.0001 < need) {
+      shortages.push(`${title}: need ${need}, sellable ${onHand}`);
     }
   }
-  return shortages.length ? `Stock short — arrange before issue. ${shortages.join("; ")}` : null;
+  if (shortages.length) {
+    throw new CourseFlowError(409, "INSUFFICIENT_CLASS_STOCK", `Not enough sellable stock. ${shortages.join("; ")}`);
+  }
 }
 
 async function insertVoucher(
@@ -696,7 +915,6 @@ export async function createCourseVouchers(
   const resolved = await resolveVoucherLines(pool, input);
   const prices = await requirePrices(pool, session, resolved.lines.map((l) => l.bookId));
   const storeId = await campusStore(pool, input.campusId);
-  const alert = await stockAlert(pool, input.campusId, input.classId, resolved.lines);
 
   let students: Array<{ id: string }>;
   if (input.kind === "bulk") {
@@ -748,6 +966,7 @@ export async function createCourseVouchers(
 
   const batchId = input.kind === "bulk" ? crypto.randomUUID() : null;
   const year = session.slice(0, 4);
+  await assertSellableStock(pool, input.campusId, input.classId, resolved.lines, students.length);
   const voucherNos: string[] = [];
   for (let i = 0; i < students.length; i += 1) {
     const seq = await nextSequence(pool, "course-voucher");
@@ -773,7 +992,7 @@ export async function createCourseVouchers(
         batchId,
         lines: resolved.lines,
         prices,
-        alert,
+        alert: null,
         createdBy: input.createdBy,
         voucherNo,
       }));
@@ -786,7 +1005,7 @@ export async function createCourseVouchers(
   for (const voucher of created) {
     await ensureCourseKuickpayConsumerNumber(pool, voucher.id);
   }
-  return { count: created.length, vouchers: created, stockAlert: alert };
+  return { count: created.length, vouchers: created, stockAlert: null };
 }
 
 export async function listCourseVouchers(pool: ConnectionPool, campusId?: string) {
@@ -825,9 +1044,15 @@ export async function listCourseVouchers(pool: ConnectionPool, campusId?: string
     JOIN BookCatalog bc ON bc.id = i.book_id
     ORDER BY i.sort_order, bc.title
   `);
+  const payments = await pool.request().query(`
+    SELECT id, voucher_id, amount, method, transaction_ref AS transactionRef, paid_at AS paidAt
+    FROM CoursePayments
+    ORDER BY paid_at
+  `);
   return rows.recordset.map((v) => ({
     ...v,
     items: items.recordset.filter((it) => it.voucher_id === v.id),
+    payments: payments.recordset.filter((pay) => pay.voucher_id === v.id),
   }));
 }
 
@@ -867,6 +1092,17 @@ export async function recordVoucherPayment(
         payment_ref = COALESCE(@ref, payment_ref),
         paid_at = CASE WHEN @status = 'paid' THEN SYSUTCDATETIME() ELSE paid_at END
       WHERE id = @id
+    `);
+  await pool.request()
+    .input("id", crypto.randomUUID())
+    .input("voucherId", input.voucherId)
+    .input("amount", input.amount)
+    .input("method", method)
+    .input("ref", input.transactionRef || null)
+    .input("by", input.performedBy || null)
+    .query(`
+      INSERT INTO CoursePayments (id, voucher_id, amount, method, transaction_ref, created_by)
+      VALUES (@id, @voucherId, @amount, @method, @ref, @by)
     `);
   return { paymentStatus: status, paidAmount: status === "paid" ? total : paid };
 }
@@ -960,13 +1196,14 @@ export async function applyCourseKuickpayPayment(
     .input("tran_time", opts.tranTime || null)
     .input("bank_mnemonic", opts.bankMnemonic || null)
     .input("reserved", opts.reserved || null)
+    .input("source", "course")
     .query(`
       INSERT INTO KuickpayPaymentLog (
         id, fee_id, student_id, consumer_number, tran_auth_id, amount,
-        tran_date, tran_time, bank_mnemonic, reserved, created_at
+        tran_date, tran_time, bank_mnemonic, reserved, payment_source, created_at
       ) VALUES (
         @id, @fee_id, @student_id, @consumer_number, @tran_auth_id, @amount,
-        @tran_date, @tran_time, @bank_mnemonic, @reserved, GETDATE()
+        @tran_date, @tran_time, @bank_mnemonic, @reserved, @source, GETDATE()
       )
     `);
   const receipt = String(Date.now()).slice(-20).padStart(20, "0");
@@ -1236,11 +1473,30 @@ export async function listClassInventory(pool: ConnectionPool, campusId?: string
     req.input("campusId", campusId);
   }
   const rows = await req.query(`
-    SELECT b.*, cp.region, cp.campus_name AS campusName, cl.class_name AS className, bc.title
+    SELECT b.id, b.campus_id, b.class_id, b.book_id, b.on_hand, b.damaged,
+           COALESCE(b.extra_qty, 0) AS extra_qty,
+           COALESCE(lk.lockedQty, 0) AS locked_qty,
+           COALESCE(sold.soldQty, 0) AS sold_qty,
+           cp.region, cp.campus_name AS campusName, cl.class_name AS className, bc.title
     FROM CourseClassBalances b
     JOIN Campuses cp ON cp.id = b.campus_id
     JOIN Classes cl ON cl.id = b.class_id
     JOIN BookCatalog bc ON bc.id = b.book_id
+    LEFT JOIN (
+      SELECT fs.campus_id, i.class_id, i.book_id,
+             SUM(COALESCE(i.qty_dispatched, i.qty_requested)) AS lockedQty
+      FROM BookStockTransferItems i
+      JOIN BookStockTransfers t ON t.id = i.transfer_id
+        AND t.status = 'dispatched' AND ISNULL(t.locked_from_extra, 0) = 1
+      JOIN BookstoreStores fs ON fs.id = t.from_store_id
+      GROUP BY fs.campus_id, i.class_id, i.book_id
+    ) lk ON lk.campus_id = b.campus_id AND lk.class_id = b.class_id AND lk.book_id = b.book_id
+    LEFT JOIN (
+      SELECT v.campus_id, v.class_id, i.book_id, SUM(i.quantity) AS soldQty
+      FROM CourseVoucherItems i
+      JOIN CourseVouchers v ON v.id = i.voucher_id AND v.issue_status = 'issued'
+      GROUP BY v.campus_id, v.class_id, i.book_id
+    ) sold ON sold.campus_id = b.campus_id AND sold.class_id = b.class_id AND sold.book_id = b.book_id
     ${where}
     ORDER BY cp.region, cp.campus_name, cl.class_name, bc.title
   `);
