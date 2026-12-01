@@ -33,8 +33,14 @@ function defaultValidityDate(year: number, month: number): string {
 }
 
 const scopeUser = getStoredUser();
-const CLIENT_BULK_PDF_LIMIT = 50;
 const VOUCHERS_PAGE_SIZE = 50;
+const BULK_PDF_PAGE_SIZE = 200;
+
+function voucherClassSort(a: Fee, b: Fee) {
+  const classCmp = String(a.className || '').localeCompare(String(b.className || ''), undefined, { numeric: true });
+  if (classCmp) return classCmp;
+  return String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''), undefined, { numeric: true });
+}
 
 const BULK_KIND_GROUPS = [
   {
@@ -146,7 +152,6 @@ export default function FeeManagement() {
   const [activeTab, setActiveTab] = useState<'vouchers' | 'generate' | 'runs' | 'single' | 'custom' | 'ledger'>('vouchers');
   const [generationRuns, setGenerationRuns] = useState<FeeGenerationRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
-  const [exportJobId, setExportJobId] = useState<string | null>(null);
   const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
   const [bulkDownloading, setBulkDownloading] = useState(false);
   const [bulkMonth, setBulkMonth] = useState(new Date().getMonth() + 1);
@@ -361,37 +366,6 @@ export default function FeeManagement() {
     }, 2000);
     return () => clearInterval(poll);
   }, [generationJobId, refreshVouchers]);
-
-  useEffect(() => {
-    if (!exportJobId) return;
-    const poll = setInterval(async () => {
-      try {
-        const job = await dataService.fetchFeeExportJob(exportJobId);
-        if (job.status === 'completed' && job.filePath) {
-          setExportJobId(null);
-          toast.success('Export ready — downloading…');
-          const token = localStorage.getItem('token');
-          const resp = await fetch(dataService.getFeeExportDownloadUrl(exportJobId), {
-            headers: token ? { Authorization: `Bearer ${token.trim().replace(/^Bearer\s+/i, '')}` } : {},
-          });
-          if (!resp.ok) throw new Error('Download failed');
-          const blob = await resp.blob();
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = `vouchers_export_${exportJobId}.zip`;
-          link.click();
-          URL.revokeObjectURL(url);
-        } else if (job.status === 'failed') {
-          setExportJobId(null);
-          toast.error(job.errorMessage || 'Export failed');
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    }, 2000);
-    return () => clearInterval(poll);
-  }, [exportJobId]);
 
   useEffect(() => {
     if (activeTab !== 'runs') return;
@@ -749,12 +723,7 @@ export default function FeeManagement() {
     setBulkDownloading(true);
     const monthLabel = new Date(year, month - 1).toLocaleString('default', { month: 'long' });
     try {
-      const params: Record<string, unknown> = {
-        page: 1,
-        limit: CLIENT_BULK_PDF_LIMIT,
-        month,
-        year,
-      };
+      const params: Record<string, unknown> = { month, year };
       const { statuses, feeTypes } = splitBulkKinds(bulkKinds);
       if (selectedCampus !== 'all') params.campusId = selectedCampus;
       if (statuses.length) params.statuses = statuses.join(',');
@@ -763,25 +732,45 @@ export default function FeeManagement() {
       if (urlStudentId) params.studentId = urlStudentId;
       if (debouncedSearchTerm.trim()) params.search = debouncedSearchTerm.trim();
 
-      const result = await dataService.getPaginated('fees', params);
-      const list = (result.data || []) as Fee[];
-      if (!result.total || list.length === 0) {
-        toast.error(`No vouchers for ${monthLabel} ${year}.`);
+      const toastId = toast.loading('Loading vouchers…');
+      const list: Fee[] = [];
+      let total = 0;
+      let charge = kuickpayCustomerCharge;
+      let page = 1;
+      while (page <= 500) {
+        const result = await dataService.getPaginated('fees', { ...params, page, limit: BULK_PDF_PAGE_SIZE });
+        if (page === 1) {
+          total = result.total;
+          if (result.kuickpayCustomerCharge != null) charge = result.kuickpayCustomerCharge;
+        }
+        const batch = (result.data || []) as Fee[];
+        if (!batch.length) break;
+        list.push(...batch);
+        toast.loading(`Loading vouchers ${Math.min(list.length, total || list.length)} of ${total || list.length}…`, { id: toastId });
+        if (total && list.length >= total) break;
+        page += 1;
+      }
+
+      if (!list.length) {
+        toast.error(`No vouchers for ${monthLabel} ${year}.`, { id: toastId });
         return;
       }
 
-      if (result.total <= CLIENT_BULK_PDF_LIMIT) {
-        const ordered = [...list].sort((a, b) => {
-          const aMonthly = (a.feeType || 'Monthly') === 'Monthly' ? 0 : 1;
-          const bMonthly = (b.feeType || 'Monthly') === 'Monthly' ? 0 : 1;
-          return aMonthly - bMonthly;
-        });
+      const monthly = list.filter((voucher) => (voucher.feeType || 'Monthly') === 'Monthly').sort(voucherClassSort);
+      const other = list.filter((voucher) => (voucher.feeType || 'Monthly') !== 'Monthly').sort(voucherClassSort);
+      const files = [
+        monthly.length ? { rows: monthly, name: `Bulk_Vouchers_Monthly_${monthLabel}_${year}.pdf` } : null,
+        other.length ? { rows: other, name: `Bulk_Vouchers_Other_${monthLabel}_${year}.pdf` } : null,
+      ].filter((file): file is { rows: Fee[]; name: string } => Boolean(file));
+      if (files.length === 1 && monthly.length + other.length === list.length) {
+        files[0].name = `Bulk_Vouchers_${monthLabel}_${year}.pdf`;
+      }
+
+      const assets = await loadFeeVoucherPdfAssets();
+      for (const file of files) {
         const doc = new jsPDF('p', 'mm', 'a4');
-        const toastId = toast.loading(`Generating ${ordered.length} vouchers…`);
-        const assets = await loadFeeVoucherPdfAssets();
-        const charge = result.kuickpayCustomerCharge ?? kuickpayCustomerCharge;
-        for (let index = 0; index < ordered.length; index++) {
-          const voucher = ordered[index];
+        for (let index = 0; index < file.rows.length; index++) {
+          const voucher = file.rows[index];
           if (index > 0) doc.addPage();
           const campus = campuses.find((c) => c.id === voucher.campusId);
           drawFeeVoucherPage(doc, voucher, {
@@ -789,28 +778,18 @@ export default function FeeManagement() {
             campusName: campus?.campusName || voucher.campusName,
             kuickpayCustomerCharge: charge,
           });
+          if (index % 15 === 0) {
+            toast.loading(`Writing ${file.name} (${index + 1} of ${file.rows.length})…`, { id: toastId });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
         }
-        doc.save(`Bulk_Vouchers_${monthLabel}_${year}.pdf`);
-        toast.success('Bulk download complete!', { id: toastId });
-        setBulkDownloadOpen(false);
-        return;
+        doc.save(file.name);
       }
-
-      const exportResult = await dataService.startFeeExport({
-        campusId: selectedCampus !== 'all' ? selectedCampus : undefined,
-        year,
-        month,
-        statuses: statuses.join(','),
-        feeTypes: feeTypes.join(','),
-        status: statuses.length ? undefined : selectedStatus,
-        search: debouncedSearchTerm.trim() || undefined,
-      });
-      setExportJobId(exportResult.jobId);
-      toast.success(`Export queued for ${result.total.toLocaleString()} vouchers of ${monthLabel} ${year}. Monthly fee and other collection are separate files.`);
+      toast.success(`PDF downloaded for ${list.length} voucher${list.length === 1 ? '' : 's'}.`, { id: toastId });
       setBulkDownloadOpen(false);
     } catch (err) {
       console.error(err);
-      toast.error('Failed to start export');
+      toast.error('Failed to download the voucher PDF');
     } finally {
       setBulkDownloading(false);
     }
@@ -2164,7 +2143,7 @@ export default function FeeManagement() {
                   </div>
                 )}
               </div>
-              <p className="mt-3 text-xs text-slate-500">Leave this empty for every voucher. Paid and Unpaid narrow the payment. Monthly and Admission narrow the fee type. Monthly fee and other collection download in separate files.</p>
+              <p className="mt-3 text-xs text-slate-500">Leave this empty for every voucher. Paid and Unpaid narrow the payment. Monthly and Admission narrow the fee type. The download is a PDF, ordered by class. Monthly fee and other collection are separate PDF files.</p>
               <div className="flex gap-3 pt-6">
                 <button type="button" onClick={() => setBulkDownloadOpen(false)} className="vibrant-btn-secondary flex-1" disabled={bulkDownloading}>Cancel</button>
                 <button type="button" onClick={downloadAllVouchers} disabled={bulkDownloading} className="flex-1 vibrant-btn-primary py-3 text-[10px] font-black uppercase disabled:opacity-50">
