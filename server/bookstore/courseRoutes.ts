@@ -266,12 +266,14 @@ export function registerCourseSellingRoutes(app: Express, deps: BookstoreRouteDe
       const auth = await loadAuthUser(req);
       if (!auth) return res.status(401).json({ message: "Unauthorized" });
       const body = req.body || {};
-      const qtyGood = body.qtyGood != null ? Number(body.qtyGood) : Number(body.qtyReceived);
+      const qtyGood = body.qtyGood != null ? Number(body.qtyGood) : body.good != null ? Number(body.good) : Number(body.qtyReceived);
+      const qtyDamaged = body.qtyDamaged != null ? Number(body.qtyDamaged) : Number(body.damaged || 0);
+      const qtyMissing = body.qtyMissing != null ? Number(body.qtyMissing) : body.missing != null ? Number(body.missing) : undefined;
       const result = await verifyReceivingItem(db, {
         itemId: String(req.params.itemId),
         qtyGood,
-        qtyDamaged: Number(body.qtyDamaged || 0),
-        qtyMissing: body.qtyMissing == null ? undefined : Number(body.qtyMissing),
+        qtyDamaged,
+        qtyMissing,
         comment: body.comment,
         performedBy: auth.id,
       });

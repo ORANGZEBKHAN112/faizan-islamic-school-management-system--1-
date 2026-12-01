@@ -32,6 +32,7 @@ type Entry = { good: number; damaged: number; missing: number; comment: string }
 export default function CampusReceivingPage() {
   const [rows, setRows] = useState<Receiving[]>([]);
   const [entry, setEntry] = useState<Record<string, Entry>>({});
+  const [editing, setEditing] = useState<Record<string, boolean>>({});
 
   const load = async () => {
     const user = getStoredUser();
@@ -59,8 +60,14 @@ export default function CampusReceivingPage() {
       return;
     }
     try {
-      await bookstoreService.verifyReceiving(item.id, current);
+      await bookstoreService.verifyReceiving(item.id, {
+        qtyGood: Number(current.good),
+        qtyDamaged: Number(current.damaged),
+        qtyMissing: Number(current.missing),
+        comment: current.comment,
+      });
       toast.success('Receipt saved. Only good copies went into sellable stock.');
+      setEditing((all) => ({ ...all, [item.id]: false }));
       await load();
     } catch (err) {
       toast.error(apiError(err, 'Verification failed'));
@@ -80,13 +87,17 @@ export default function CampusReceivingPage() {
           <div className="space-y-3">
             {rec.items.map((item) => {
               const verified = item.verified === true || item.verified === 1;
+              const open = !verified || editing[item.id];
               const current = entry[item.id] || { good: 0, damaged: 0, missing: 0, comment: '' };
               return (
                 <div key={item.id} className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2">
                   <p className="font-semibold text-sm">{item.title}</p>
                   <p className="text-xs text-slate-500">Head office sent {item.qty_dispatched}. Split that number below.</p>
-                  {verified ? (
-                    <p className="text-sm text-slate-500">Good {item.qty_good ?? item.qty_dispatched} · Damaged {item.qty_damaged || 0} · Missing {item.qty_missing || 0}{item.comment ? ` · ${item.comment}` : ''}</p>
+                  {verified && !open ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm text-slate-500">Good {item.qty_good ?? 0} · Damaged {item.qty_damaged || 0} · Missing {item.qty_missing || 0}{item.comment ? ` · ${item.comment}` : ''}</p>
+                      <button type="button" className="vibrant-btn-secondary" onClick={() => setEditing((all) => ({ ...all, [item.id]: true }))}>Correct this title</button>
+                    </div>
                   ) : (
                     <>
                       <div className="grid md:grid-cols-4 gap-3">
@@ -107,7 +118,7 @@ export default function CampusReceivingPage() {
                         <p className={`text-xs ${Number(current.good) + Number(current.damaged) + Number(current.missing) === Number(item.qty_dispatched) ? 'text-slate-500' : 'text-amber-600'}`}>
                           {Number(current.good)} good + {Number(current.damaged)} damaged + {Number(current.missing)} missing = {Number(current.good) + Number(current.damaged) + Number(current.missing)}. Must equal {item.qty_dispatched} sent.
                         </p>
-                        <button type="button" className="vibrant-btn-primary" onClick={() => void verify(item)}>Save this title</button>
+                        <button type="button" className="vibrant-btn-primary" onClick={() => void verify(item)}>{verified ? 'Save correction' : 'Save this title'}</button>
                       </div>
                     </>
                   )}

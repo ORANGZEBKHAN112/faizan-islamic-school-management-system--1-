@@ -670,9 +670,9 @@ export async function verifyReceivingItem(
   `);
   const item = row.recordset[0];
   if (!item) throw new CourseFlowError(404, "NOT_FOUND", "Receiving line not found");
-  if (item.verified === true || item.verified === 1) {
-    throw new CourseFlowError(409, "ALREADY_VERIFIED", "This title is already verified");
-  }
+  const already = item.verified === true || item.verified === 1;
+  const prevGood = already ? num(item.qty_good ?? item.qty_received) : 0;
+  const prevDamaged = already ? num(item.qty_damaged) : 0;
   const requested = num(item.qty_dispatched);
   const missing = input.qtyMissing == null ? requested - good - damaged : num(input.qtyMissing);
   if (missing < -0.0001) throw new CourseFlowError(400, "BAD_QTY", "Missing quantity cannot be negative");
@@ -683,6 +683,23 @@ export async function verifyReceivingItem(
   const tx = new sql.Transaction(pool);
   await tx.begin();
   try {
+    if (prevGood > 0) {
+      await postInventoryMovement(pool, {
+        storeId,
+        bookId: String(item.book_id),
+        campusId: String(item.campus_id),
+        txnType: "campus_receive",
+        qtyDelta: -prevGood,
+        unitCost: num(item.unit_cost),
+        docType: "campus_receiving",
+        docId: String(item.receivingId),
+        reason: "Corrected campus receipt",
+        performedBy: input.performedBy,
+      }, tx);
+    }
+    if (prevGood > 0 || prevDamaged > 0) {
+      await adjustClassBalance(tx, String(item.campus_id), String(item.class_id), String(item.book_id), -prevGood, -prevDamaged);
+    }
     await tx.request()
       .input("id", input.itemId)
       .input("good", good)
@@ -694,7 +711,7 @@ export async function verifyReceivingItem(
         UPDATE CampusReceivingItems
         SET qty_received = @good, qty_good = @good, qty_damaged = @damaged, qty_missing = @missing,
             comment = @comment, verified = 1, verified_by = @by, verified_at = SYSUTCDATETIME()
-        WHERE id = @id AND verified = 0
+        WHERE id = @id
       `);
     if (good > 0) {
       await postInventoryMovement(pool, {
