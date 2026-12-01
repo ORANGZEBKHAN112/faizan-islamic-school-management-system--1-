@@ -7,6 +7,7 @@ import StudentSuggestField, { type SuggestedStudent } from '../../components/fee
 import { apiError, currentAcademicSession, money } from './courseShared';
 import { useI18n } from '../../context/I18nContext';
 import { campusesForUser, getStoredUser, getUserCampusScope } from '../../utils/campusScope';
+import Field from './Field';
 
 type PackLine = { bookId: string; title: string; quantity: number; sellingPrice?: number | null };
 type Payment = { amount: number; method: string; transactionRef?: string; paidAt?: string };
@@ -151,30 +152,51 @@ export default function CourseVouchers() {
   return (
     <div className="space-y-6">
       <div className="vibrant-card p-4 space-y-3">
+        <p className="text-xs text-slate-500">Choose who this voucher is for. Then tick the books they should get. Untick a book or register to leave it off. Extra and locked stock cannot be sold.</p>
         <div className="flex flex-wrap gap-2">
-          {(['bulk', 'individual', 'existing'] as const).map((kind) => (
-            <button key={kind} type="button" className={form.kind === kind ? 'vibrant-btn-primary' : 'vibrant-btn-secondary'} onClick={() => setForm((f) => ({ ...f, kind }))}>
-              {kind === 'bulk' ? 'Bulk admission' : kind === 'individual' ? 'Individual student' : 'Existing student'}
+          {([
+            ['bulk', 'All new admissions', 'One voucher for every enrolled student in this class who does not already have one.'],
+            ['individual', 'One new student', 'A student who is active or still pending admission.'],
+            ['existing', 'One current student', 'A student who is already studying at the school.'],
+          ] as const).map(([kind, label, hint]) => (
+            <button key={kind} type="button" title={hint} className={form.kind === kind ? 'vibrant-btn-primary' : 'vibrant-btn-secondary'} onClick={() => setForm((f) => ({ ...f, kind }))}>
+              {label}
             </button>
           ))}
         </div>
-        <p className="text-xs text-slate-500">The class set starts fully checked. Uncheck a book or register to leave it off this voucher. Extra and shuffled stock cannot be sold.</p>
+        <p className="text-xs text-slate-500">
+          {form.kind === 'bulk'
+            ? 'One voucher for every enrolled student in this class who does not already have one.'
+            : form.kind === 'individual'
+              ? 'A student who is active or still pending admission.'
+              : 'A student who is already studying at the school.'}
+        </p>
         <div className="grid md:grid-cols-4 gap-3">
-          <input className="vibrant-input" value={form.academicSession} onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))} />
-          <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value, classId: '' }))}>
-            <option value="">Campus</option>
-            {campuses.map((c) => <option key={c.id} value={c.id}>{c.campusName}</option>)}
-          </select>
-          <select className="vibrant-input" value={form.classId} onChange={(e) => setForm((f) => ({ ...f, classId: e.target.value }))}>
-            <option value="">Class</option>
-            {classOptions.map((c) => <option key={c.id} value={c.id}>{c.className}</option>)}
-          </select>
-          <input type="date" className="vibrant-input" value={form.dueDate} onChange={(e) => setForm((f) => ({ ...f, dueDate: e.target.value }))} />
+          <Field label="Session" hint="The year this course fee belongs to, for example 2026-2027.">
+            <input className="vibrant-input" value={form.academicSession} onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))} />
+          </Field>
+          <Field label="Campus">
+            <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value, classId: '' }))}>
+              <option value="">Choose a campus</option>
+              {campuses.map((c) => <option key={c.id} value={c.id}>{c.campusName}</option>)}
+            </select>
+          </Field>
+          <Field label="Class">
+            <select className="vibrant-input" value={form.classId} onChange={(e) => setForm((f) => ({ ...f, classId: e.target.value }))}>
+              <option value="">Choose a class</option>
+              {classOptions.map((c) => <option key={c.id} value={c.id}>{c.className}</option>)}
+            </select>
+          </Field>
+          <Field label="Pay by" hint="The date the parent should pay this voucher.">
+            <input type="date" className="vibrant-input" value={form.dueDate} onChange={(e) => setForm((f) => ({ ...f, dueDate: e.target.value }))} />
+          </Field>
         </div>
-        <select className="vibrant-input" value={form.packId} onChange={(e) => setForm((f) => ({ ...f, packId: e.target.value }))}>
-          <option value="">Class course pack</option>
-          {packOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
+        <Field label="Class set" hint="The full book list for this class. Tick or untick titles below.">
+          <select className="vibrant-input" value={form.packId} onChange={(e) => setForm((f) => ({ ...f, packId: e.target.value }))}>
+            <option value="">Choose the class set</option>
+            {packOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </Field>
         <div className="space-y-2">
           {packLines.map((line) => (
             <label key={line.bookId} className="flex items-center gap-3 text-sm">

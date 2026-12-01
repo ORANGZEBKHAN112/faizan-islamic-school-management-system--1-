@@ -6,6 +6,7 @@ import { bookstoreService } from '../../services/bookstoreService';
 import { PermissionGate } from '../../context/PermissionContext';
 import PageLoader from '../../components/ui/PageLoader';
 import { currentAcademicSession, lastYearAcademicSession } from './courseShared';
+import Field from './Field';
 
 type BookRow = {
   id: string;
@@ -138,24 +139,22 @@ export default function BookCatalog() {
     <div className="space-y-6">
       <PermissionGate module="bookstore" action="create">
         <div className="vibrant-card p-6 grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-          <input className="vibrant-input" placeholder="Title *" value={form.title} onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} />
-          <input className="vibrant-input" placeholder="ISBN" value={form.isbn} onChange={(e) => setForm((f) => ({ ...f, isbn: e.target.value }))} />
-          <input className="vibrant-input" placeholder="Publisher" value={form.publisher} onChange={(e) => setForm((f) => ({ ...f, publisher: e.target.value }))} />
-          <input
-            className="vibrant-input"
-            placeholder="Session YYYY-YYYY (optional)"
-            value={form.academicSession}
-            onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))}
-          />
-          <input
-            type="number"
-            min={0}
-            className="vibrant-input"
-            placeholder="Selling price (optional)"
-            value={form.sellingPrice || ''}
-            onChange={(e) => setForm((f) => ({ ...f, sellingPrice: Number(e.target.value) || 0 }))}
-          />
-          <button type="button" onClick={() => void create()} className="vibrant-btn-primary flex items-center justify-center gap-2">
+          <Field label="Book or register name" hint="Required. This is the name staff and parents will see.">
+            <input className="vibrant-input" value={form.title} onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} />
+          </Field>
+          <Field label="ISBN" hint="Optional. Leave blank if you do not have it.">
+            <input className="vibrant-input" value={form.isbn} onChange={(e) => setForm((f) => ({ ...f, isbn: e.target.value }))} />
+          </Field>
+          <Field label="Publisher" hint="Who printed this title.">
+            <input className="vibrant-input" value={form.publisher} onChange={(e) => setForm((f) => ({ ...f, publisher: e.target.value }))} />
+          </Field>
+          <Field label="Price session" hint="Optional. Use 2026-2027 for this year's selling price.">
+            <input className="vibrant-input" value={form.academicSession} onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))} />
+          </Field>
+          <Field label="Selling price" hint="Optional. You can also type the price in the list below and press Save.">
+            <input type="number" min={0} className="vibrant-input" value={form.sellingPrice || ''} onChange={(e) => setForm((f) => ({ ...f, sellingPrice: Number(e.target.value) || 0 }))} />
+          </Field>
+          <button type="button" onClick={() => void create()} className="vibrant-btn-primary flex items-center justify-center gap-2 self-end">
             <Plus className="w-4 h-4" /> Add book
           </button>
         </div>
@@ -168,15 +167,16 @@ export default function BookCatalog() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <input
-          className="vibrant-input max-w-xs"
-          placeholder="Session for prices e.g. 2026-2027"
-          value={sessionFilter}
-          onChange={(e) => {
-            setSessionFilter(e.target.value.trim());
-            setDrafts({});
-          }}
-        />
+        <Field label="Session for the prices below" hint="2025-2026 is last year's amount. Switch to 2026-2027 and press Save on each title for this year's price.">
+          <input
+            className="vibrant-input max-w-xs"
+            value={sessionFilter}
+            onChange={(e) => {
+              setSessionFilter(e.target.value.trim());
+              setDrafts({});
+            }}
+          />
+        </Field>
       </div>
       <p className="text-sm text-slate-500">
         {sessionFilter === lastYearAcademicSession()

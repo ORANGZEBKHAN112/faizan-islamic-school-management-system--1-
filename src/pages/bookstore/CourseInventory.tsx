@@ -64,12 +64,12 @@ export default function CourseInventory() {
               <th className="p-3 text-start">Campus</th>
               <th className="p-3 text-start">Class</th>
               <th className="p-3 text-start">Title</th>
-              <th className="p-3 text-end">Sellable</th>
-              <th className="p-3 text-end">Extra</th>
-              <th className="p-3 text-end">Locked</th>
-              <th className="p-3 text-end">Sold</th>
-              <th className="p-3 text-end">Damaged</th>
-              <th className="p-3 text-end">Remaining</th>
+              <th className="p-3 text-end">Sellable<br /><span className="normal-case font-medium">Can put on a voucher</span></th>
+              <th className="p-3 text-end">Extra<br /><span className="normal-case font-medium">Kept for shuffling</span></th>
+              <th className="p-3 text-end">Locked<br /><span className="normal-case font-medium">Already sent, not received</span></th>
+              <th className="p-3 text-end">Sold<br /><span className="normal-case font-medium">Issued to students</span></th>
+              <th className="p-3 text-end">Damaged<br /><span className="normal-case font-medium">Cannot be sold</span></th>
+              <th className="p-3 text-end">Remaining<br /><span className="normal-case font-medium">Still in this campus</span></th>
               <th />
             </tr>
           </thead>
@@ -86,8 +86,8 @@ export default function CourseInventory() {
                 <td className="p-3 text-end">{row.damaged}</td>
                 <td className="p-3 text-end font-bold">{row.on_hand}</td>
                 <td className="p-3 text-end whitespace-nowrap">
-                  <button type="button" className="text-[10px] font-black uppercase text-primary mr-2" onClick={() => void move(row, 'to_extra')}>Mark extra</button>
-                  <button type="button" className="text-[10px] font-black uppercase text-slate-500" onClick={() => void move(row, 'to_stock')}>Back to stock</button>
+                  <button type="button" className="text-[10px] font-black uppercase text-primary mr-2" onClick={() => void move(row, 'to_extra')}>Mark as extra</button>
+                  <button type="button" className="text-[10px] font-black uppercase text-slate-500" onClick={() => void move(row, 'to_stock')}>Put back for sale</button>
                 </td>
               </tr>
             ))}

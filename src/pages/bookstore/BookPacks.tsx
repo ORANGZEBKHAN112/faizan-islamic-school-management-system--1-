@@ -5,6 +5,7 @@ import { dataService } from '../../services/dataService';
 import type { Campus, Class } from '../../types';
 import { deriveAcademicSession } from '../../utils/academicSession';
 import { apiError, money } from './courseShared';
+import Field from './Field';
 
 type MasterItem = {
   title: string;
@@ -93,26 +94,32 @@ export default function BookPacks() {
       <div className="vibrant-card p-4 space-y-4">
         <div>
           <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Client course list</p>
-          <p className="text-sm text-slate-500 mt-1">Piece prices are last year (2025-2026), not the final price. Pack amount is piece price × copies. Where the amount is three times the piece price, that title counts as 3 copies.</p>
+          <p className="text-sm text-slate-500 mt-1">This is the official book list. Choose the region, look at one class, choose the campus, then press Apply to campus. That creates one set for every class at that campus. The campus uses those sets when they write a demand.</p>
         </div>
         <div className="grid md:grid-cols-4 gap-3">
-          <select className="vibrant-input" value={regionName} onChange={(e) => {
-            const name = e.target.value;
-            setRegionName(name);
-            const next = master.find((r) => r.name === name);
-            setGrade(next?.classes[0]?.grade || '');
-          }}>
-            {master.map((region) => <option key={region.name} value={region.name}>{region.name}</option>)}
-          </select>
-          <select className="vibrant-input" value={grade} onChange={(e) => setGrade(e.target.value)}>
-            {(master.find((r) => r.name === regionName)?.classes || []).map((cls) => (
-              <option key={cls.grade} value={cls.grade}>{cls.grade} ({cls.items.length})</option>
-            ))}
-          </select>
-          <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value }))}>
-            <option value="">Campus for class sets</option>
-            {campuses.map((c) => <option key={c.id} value={c.id}>{c.campusName}{c.region ? ` · ${c.region}` : ''}</option>)}
-          </select>
+          <Field label="Region" hint="Karachi uses one list. Punjab, KPK, AJK and BLC use the other.">
+            <select className="vibrant-input" value={regionName} onChange={(e) => {
+              const name = e.target.value;
+              setRegionName(name);
+              const next = master.find((r) => r.name === name);
+              setGrade(next?.classes[0]?.grade || '');
+            }}>
+              {master.map((region) => <option key={region.name} value={region.name}>{region.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Preview class" hint="Only to look at the list. Apply still creates every class.">
+            <select className="vibrant-input" value={grade} onChange={(e) => setGrade(e.target.value)}>
+              {(master.find((r) => r.name === regionName)?.classes || []).map((cls) => (
+                <option key={cls.grade} value={cls.grade}>{cls.grade} ({cls.items.length} titles)</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Campus" hint="The campus that will receive these class sets.">
+            <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value }))}>
+              <option value="">Choose a campus</option>
+              {campuses.map((c) => <option key={c.id} value={c.id}>{c.campusName}{c.region ? ` · ${c.region}` : ''}</option>)}
+            </select>
+          </Field>
           <button
             type="button"
             className="vibrant-btn-primary"
@@ -181,27 +188,38 @@ export default function BookPacks() {
       </div>
 
       <div className="vibrant-card p-6 grid md:grid-cols-3 gap-4">
-        <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value }))}>
-          <option value="">Campus</option>
-          {campuses.map((c) => (
-            <option key={c.id} value={c.id}>{c.campusName}</option>
-          ))}
-        </select>
-        <select className="vibrant-input" value={form.classId} onChange={(e) => setForm((f) => ({ ...f, classId: e.target.value }))}>
-          <option value="">Class</option>
-          {classes.filter((cl) => !form.campusId || cl.campusId === form.campusId).map((cl) => (
-            <option key={cl.id} value={cl.id}>{cl.className}</option>
-          ))}
-        </select>
-        <input className="vibrant-input" value={form.academicSession} onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))} placeholder="Session" />
-        <input className="vibrant-input md:col-span-2" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Pack name" />
-        <select className="vibrant-input" value={form.bookId} onChange={(e) => setForm((f) => ({ ...f, bookId: e.target.value }))}>
-          <option value="">Book</option>
-          {books.map((b) => (
-            <option key={b.id} value={b.id}>{b.title}</option>
-          ))}
-        </select>
-        <button type="button" className="vibrant-btn-primary" onClick={() => void create()}>Create pack</button>
+        <p className="md:col-span-3 text-sm text-slate-500">Use this only for one extra pack. The button above already creates the full class sets.</p>
+        <Field label="Campus">
+          <select className="vibrant-input" value={form.campusId} onChange={(e) => setForm((f) => ({ ...f, campusId: e.target.value }))}>
+            <option value="">Choose a campus</option>
+            {campuses.map((c) => (
+              <option key={c.id} value={c.id}>{c.campusName}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Class">
+          <select className="vibrant-input" value={form.classId} onChange={(e) => setForm((f) => ({ ...f, classId: e.target.value }))}>
+            <option value="">Choose a class</option>
+            {classes.filter((cl) => !form.campusId || cl.campusId === form.campusId).map((cl) => (
+              <option key={cl.id} value={cl.id}>{cl.className}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Session" hint="School year, for example 2026-2027.">
+          <input className="vibrant-input" value={form.academicSession} onChange={(e) => setForm((f) => ({ ...f, academicSession: e.target.value }))} />
+        </Field>
+        <Field label="Set name" hint="Example: Extra registers · Class 3.">
+          <input className="vibrant-input" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
+        </Field>
+        <Field label="First book in this set">
+          <select className="vibrant-input" value={form.bookId} onChange={(e) => setForm((f) => ({ ...f, bookId: e.target.value }))}>
+            <option value="">Choose a book</option>
+            {books.map((b) => (
+              <option key={b.id} value={b.id}>{b.title}</option>
+            ))}
+          </select>
+        </Field>
+        <button type="button" className="vibrant-btn-primary self-end" onClick={() => void create()}>Create one extra set</button>
       </div>
 
       <div className="vibrant-card divide-y divide-slate-100 dark:divide-slate-800">

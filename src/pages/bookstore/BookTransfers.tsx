@@ -5,6 +5,7 @@ import { dataService } from '../../services/dataService';
 import type { Class } from '../../types';
 import { getStoredUser, isSchoolWideUser } from '../../utils/campusScope';
 import { apiError } from './courseShared';
+import Field from './Field';
 
 type Store = { id: string; name: string; campusId?: string | null; storeType?: string };
 type TransferItem = {
@@ -119,26 +120,38 @@ export default function BookTransfers() {
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-slate-500">Shuffle only moves Extra stock. The moment it is sent, that quantity locks and cannot be sold on a voucher. The receiving campus records good, damaged, and missing.</p>
+      <p className="text-sm text-slate-500">Move spare books from one campus to another. Only Extra stock can be sent. Once sent, those copies are locked and cannot be put on a voucher. The campus that receives them writes how many arrived good, damaged, or missing.</p>
       {master && (
         <div className="vibrant-card p-4 grid md:grid-cols-3 gap-3">
-          <select className="vibrant-input" value={form.fromStoreId} onChange={(e) => setForm((f) => ({ ...f, fromStoreId: e.target.value, bookId: '' }))}>
-            {campusStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
-          </select>
-          <select className="vibrant-input" value={form.toStoreId} onChange={(e) => setForm((f) => ({ ...f, toStoreId: e.target.value }))}>
-            {campusStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
-          </select>
-          <select className="vibrant-input" value={form.classId} onChange={(e) => setForm((f) => ({ ...f, classId: e.target.value, bookId: '' }))}>
-            <option value="">Class</option>
-            {classes.filter((row) => !source?.campusId || row.campusId === source.campusId).map((row) => <option key={row.id} value={row.id}>{row.className}</option>)}
-          </select>
-          <select className="vibrant-input" value={form.bookId} onChange={(e) => setForm((f) => ({ ...f, bookId: e.target.value }))}>
-            <option value="">Extra title</option>
-            {extraRows.map((row) => <option key={`${row.class_id}-${row.book_id}`} value={row.book_id}>{row.title} · extra {row.extra_qty}</option>)}
-          </select>
-          <input type="number" min={1} className="vibrant-input" value={form.qty} onChange={(e) => setForm((f) => ({ ...f, qty: Number(e.target.value) }))} />
-          <input className="vibrant-input" placeholder="Reason" value={form.reason} onChange={(e) => setForm((f) => ({ ...f, reason: e.target.value }))} />
-          <button type="button" className="vibrant-btn-primary" onClick={() => void create()}>Send shuffle</button>
+          <Field label="From campus" hint="The campus that has extra copies.">
+            <select className="vibrant-input" value={form.fromStoreId} onChange={(e) => setForm((f) => ({ ...f, fromStoreId: e.target.value, bookId: '' }))}>
+              {campusStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
+            </select>
+          </Field>
+          <Field label="To campus" hint="The campus that needs those copies.">
+            <select className="vibrant-input" value={form.toStoreId} onChange={(e) => setForm((f) => ({ ...f, toStoreId: e.target.value }))}>
+              {campusStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Class" hint="The class these copies belong to.">
+            <select className="vibrant-input" value={form.classId} onChange={(e) => setForm((f) => ({ ...f, classId: e.target.value, bookId: '' }))}>
+              <option value="">Choose a class</option>
+              {classes.filter((row) => !source?.campusId || row.campusId === source.campusId).map((row) => <option key={row.id} value={row.id}>{row.className}</option>)}
+            </select>
+          </Field>
+          <Field label="Book or register" hint="Only titles marked Extra on the Stock page appear here.">
+            <select className="vibrant-input" value={form.bookId} onChange={(e) => setForm((f) => ({ ...f, bookId: e.target.value }))}>
+              <option value="">Choose an extra title</option>
+              {extraRows.map((row) => <option key={`${row.class_id}-${row.book_id}`} value={row.book_id}>{row.title} · extra {row.extra_qty}</option>)}
+            </select>
+          </Field>
+          <Field label="Copies to move" hint="Cannot be more than the extra quantity.">
+            <input type="number" min={1} className="vibrant-input" value={form.qty} onChange={(e) => setForm((f) => ({ ...f, qty: Number(e.target.value) }))} />
+          </Field>
+          <Field label="Why you are moving them" hint="Example: Class 3 at the other campus is short.">
+            <input className="vibrant-input" value={form.reason} onChange={(e) => setForm((f) => ({ ...f, reason: e.target.value }))} />
+          </Field>
+          <button type="button" className="vibrant-btn-primary self-end" onClick={() => void create()}>Send shuffle</button>
         </div>
       )}
 
@@ -159,13 +172,22 @@ export default function BookTransfers() {
               const current = split[item.id] || { good: 0, damaged: 0, missing: 0, comment: '' };
               return (
                 <div key={item.id} className="space-y-2 text-sm">
-                  <p className="font-semibold">{item.title} · sent {item.qty_dispatched || item.qty_requested}</p>
+                  <p className="font-semibold">{item.title}</p>
+                  <p className="text-xs text-slate-500">Sent {item.qty_dispatched || item.qty_requested}. Write what arrived. The three numbers must add up to the sent quantity.</p>
                   {row.status === 'dispatched' ? (
-                    <div className="grid md:grid-cols-4 gap-2">
-                      <input type="number" min={0} className="vibrant-input" value={current.good} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, good: Number(e.target.value) } }))} />
-                      <input type="number" min={0} className="vibrant-input" value={current.damaged} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, damaged: Number(e.target.value) } }))} />
-                      <input type="number" min={0} className="vibrant-input" value={current.missing} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, missing: Number(e.target.value) } }))} />
-                      <input className="vibrant-input" placeholder="Comment" value={current.comment} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, comment: e.target.value } }))} />
+                    <div className="grid md:grid-cols-4 gap-3">
+                      <Field label="Good copies" hint="Usable copies. These become stock at this campus.">
+                        <input type="number" min={0} className="vibrant-input" value={current.good} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, good: Number(e.target.value) } }))} />
+                      </Field>
+                      <Field label="Damaged copies" hint="Arrived, but cannot be sold.">
+                        <input type="number" min={0} className="vibrant-input" value={current.damaged} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, damaged: Number(e.target.value) } }))} />
+                      </Field>
+                      <Field label="Missing copies" hint="Did not arrive.">
+                        <input type="number" min={0} className="vibrant-input" value={current.missing} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, missing: Number(e.target.value) } }))} />
+                      </Field>
+                      <Field label="Note" hint="Optional. What was wrong with this carton.">
+                        <input className="vibrant-input" value={current.comment} onChange={(e) => setSplit((all) => ({ ...all, [item.id]: { ...current, comment: e.target.value } }))} />
+                      </Field>
                     </div>
                   ) : (
                     <p className="text-slate-500">Good {item.qty_received || 0} · Damaged {item.qty_damaged || 0} · Missing {item.qty_missing || 0}</p>

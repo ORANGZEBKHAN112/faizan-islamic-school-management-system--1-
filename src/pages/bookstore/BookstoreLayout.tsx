@@ -3,6 +3,7 @@ import TranslatedPageHeader from '../../components/TranslatedPageHeader';
 
 const tabs = [
   { to: '/bookstore/catalog', label: 'Books' },
+  { to: '/bookstore/packs', label: 'Class sets' },
   { to: '/bookstore/projection', label: 'Demand' },
   { to: '/bookstore/receiving', label: 'Receiving' },
   { to: '/bookstore/transfers', label: 'Shuffling' },

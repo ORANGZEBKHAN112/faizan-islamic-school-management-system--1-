@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { bookstoreService } from '../../services/bookstoreService';
 import { getStoredUser, getUserCampusScope } from '../../utils/campusScope';
 import { apiError } from './courseShared';
+import Field from './Field';
 
 type Line = {
   id: string;
@@ -68,7 +69,7 @@ export default function CampusReceivingPage() {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-500">For each title, split what arrived. Example: 100 sent, 80 good, 15 damaged, 5 missing, plus a comment. Only good copies become sellable stock.</p>
+      <p className="text-sm text-slate-500">Head office has already sent these books. For each title, write what actually arrived. Good + damaged + missing must equal the sent quantity. Example: sent 100, good 80, damaged 15, missing 5. Only the good copies can be sold.</p>
       {rows.length === 0 && <div className="vibrant-card p-6 text-slate-400">No campus receiving is waiting.</div>}
       {rows.map((rec) => (
         <div key={rec.id} className="vibrant-card p-4 space-y-3">
@@ -82,17 +83,33 @@ export default function CampusReceivingPage() {
               const current = entry[item.id] || { good: 0, damaged: 0, missing: 0, comment: '' };
               return (
                 <div key={item.id} className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2">
-                  <p className="font-semibold text-sm">{item.title} · sent {item.qty_dispatched}</p>
+                  <p className="font-semibold text-sm">{item.title}</p>
+                  <p className="text-xs text-slate-500">Head office sent {item.qty_dispatched}. Split that number below.</p>
                   {verified ? (
                     <p className="text-sm text-slate-500">Good {item.qty_good ?? item.qty_dispatched} · Damaged {item.qty_damaged || 0} · Missing {item.qty_missing || 0}{item.comment ? ` · ${item.comment}` : ''}</p>
                   ) : (
-                    <div className="grid md:grid-cols-5 gap-2">
-                      <input type="number" min={0} className="vibrant-input" placeholder="Good" value={current.good} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, good: Number(e.target.value) } }))} />
-                      <input type="number" min={0} className="vibrant-input" placeholder="Damaged" value={current.damaged} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, damaged: Number(e.target.value) } }))} />
-                      <input type="number" min={0} className="vibrant-input" placeholder="Missing" value={current.missing} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, missing: Number(e.target.value) } }))} />
-                      <input className="vibrant-input" placeholder="Comment" value={current.comment} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, comment: e.target.value } }))} />
-                      <button type="button" className="vibrant-btn-primary" onClick={() => void verify(item)}>Save receipt</button>
-                    </div>
+                    <>
+                      <div className="grid md:grid-cols-4 gap-3">
+                        <Field label="Good copies" hint="Usable. These go into stock you can sell.">
+                          <input type="number" min={0} className="vibrant-input" value={current.good} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, good: Number(e.target.value) } }))} />
+                        </Field>
+                        <Field label="Damaged copies" hint="Arrived, but torn or unusable. Not for sale.">
+                          <input type="number" min={0} className="vibrant-input" value={current.damaged} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, damaged: Number(e.target.value) } }))} />
+                        </Field>
+                        <Field label="Missing copies" hint="Head office sent them, but they did not arrive.">
+                          <input type="number" min={0} className="vibrant-input" value={current.missing} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, missing: Number(e.target.value) } }))} />
+                        </Field>
+                        <Field label="Note" hint="Optional. Example: 5 covers torn in the carton.">
+                          <input className="vibrant-input" value={current.comment} onChange={(e) => setEntry((all) => ({ ...all, [item.id]: { ...current, comment: e.target.value } }))} />
+                        </Field>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <p className={`text-xs ${Number(current.good) + Number(current.damaged) + Number(current.missing) === Number(item.qty_dispatched) ? 'text-slate-500' : 'text-amber-600'}`}>
+                          {Number(current.good)} good + {Number(current.damaged)} damaged + {Number(current.missing)} missing = {Number(current.good) + Number(current.damaged) + Number(current.missing)}. Must equal {item.qty_dispatched} sent.
+                        </p>
+                        <button type="button" className="vibrant-btn-primary" onClick={() => void verify(item)}>Save this title</button>
+                      </div>
+                    </>
                   )}
                 </div>
               );
