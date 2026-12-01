@@ -42,6 +42,15 @@ function voucherClassSort(a: Fee, b: Fee) {
   return String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''), undefined, { numeric: true });
 }
 
+function fileSlug(value: string) {
+  return value.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'All';
+}
+
+function classOptionLabel(row: Class, campusName?: string) {
+  const section = row.sectionName ? ` ${row.sectionName}` : '';
+  return campusName ? `${row.className}${section} — ${campusName}` : `${row.className}${section}`;
+}
+
 const BULK_KIND_GROUPS = [
   {
     label: 'Payment',
@@ -156,6 +165,8 @@ export default function FeeManagement() {
   const [bulkDownloading, setBulkDownloading] = useState(false);
   const [bulkMonth, setBulkMonth] = useState(new Date().getMonth() + 1);
   const [bulkYear, setBulkYear] = useState(new Date().getFullYear());
+  const [bulkCampusId, setBulkCampusId] = useState('all');
+  const [bulkClassId, setBulkClassId] = useState('all');
   const [bulkKinds, setBulkKinds] = useState<string[]>([]);
   const [bulkKindsOpen, setBulkKindsOpen] = useState(false);
   const [generationJobId, setGenerationJobId] = useState<string | null>(null);
@@ -708,6 +719,8 @@ export default function FeeManagement() {
   const openBulkDownload = () => {
     setBulkMonth(filterMonth || new Date().getMonth() + 1);
     setBulkYear(filterYear || new Date().getFullYear());
+    setBulkCampusId(selectedCampus || 'all');
+    setBulkClassId('all');
     setBulkKindsOpen(false);
     setBulkDownloadOpen(true);
   };
@@ -725,7 +738,8 @@ export default function FeeManagement() {
     try {
       const params: Record<string, unknown> = { month, year };
       const { statuses, feeTypes } = splitBulkKinds(bulkKinds);
-      if (selectedCampus !== 'all') params.campusId = selectedCampus;
+      if (bulkCampusId !== 'all') params.campusId = bulkCampusId;
+      if (bulkClassId !== 'all') params.classId = bulkClassId;
       if (statuses.length) params.statuses = statuses.join(',');
       else if (selectedStatus !== 'all') params.status = selectedStatus;
       if (feeTypes.length) params.feeTypes = feeTypes.join(',');
@@ -756,14 +770,19 @@ export default function FeeManagement() {
         return;
       }
 
+      const campusName = bulkCampusId === 'all' ? '' : (campuses.find((campus) => campus.id === bulkCampusId)?.campusName || '');
+      const classRow = bulkClassId === 'all' ? undefined : classes.find((row) => row.id === bulkClassId);
+      const className = classRow ? `${classRow.className}${classRow.sectionName ? `-${classRow.sectionName}` : ''}` : '';
+      const scope = [campusName, className].filter(Boolean).map(fileSlug).join('_');
+      const scopeSuffix = scope ? `_${scope}` : '';
       const monthly = list.filter((voucher) => (voucher.feeType || 'Monthly') === 'Monthly').sort(voucherClassSort);
       const other = list.filter((voucher) => (voucher.feeType || 'Monthly') !== 'Monthly').sort(voucherClassSort);
       const files = [
-        monthly.length ? { rows: monthly, name: `Bulk_Vouchers_Monthly_${monthLabel}_${year}.pdf` } : null,
-        other.length ? { rows: other, name: `Bulk_Vouchers_Other_${monthLabel}_${year}.pdf` } : null,
+        monthly.length ? { rows: monthly, name: `Bulk_Vouchers_Monthly_${monthLabel}_${year}${scopeSuffix}.pdf` } : null,
+        other.length ? { rows: other, name: `Bulk_Vouchers_Other_${monthLabel}_${year}${scopeSuffix}.pdf` } : null,
       ].filter((file): file is { rows: Fee[]; name: string } => Boolean(file));
       if (files.length === 1 && monthly.length + other.length === list.length) {
-        files[0].name = `Bulk_Vouchers_${monthLabel}_${year}.pdf`;
+        files[0].name = `Bulk_Vouchers_${monthLabel}_${year}${scopeSuffix}.pdf`;
       }
 
       const assets = await loadFeeVoucherPdfAssets();
@@ -2087,7 +2106,7 @@ export default function FeeManagement() {
               <div className="flex items-center justify-between mb-6">
                 <div>
                   <h3 className="text-xl font-black uppercase tracking-tight">Bulk download</h3>
-                  <p className="text-sm text-slate-500 mt-1">Which month’s vouchers should be downloaded?</p>
+                  <p className="text-sm text-slate-500 mt-1">Download voucher PDFs for a campus and class.</p>
                 </div>
                 <button type="button" onClick={() => setBulkDownloadOpen(false)} className="text-slate-400 hover:text-slate-600"><XCircle className="w-7 h-7" /></button>
               </div>
@@ -2111,6 +2130,50 @@ export default function FeeManagement() {
                     onChange={(year) => setBulkYear(parseInt(year, 10))}
                     searchPlaceholder="Search year…"
                     options={[2023, 2024, 2025, 2026, 2027].map((y) => ({ value: String(y), label: String(y) }))}
+                  />
+                </div>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Campus</label>
+                  {(!scopeUser || canPickCampus(scopeUser)) ? (
+                    <SearchableSelect
+                      value={bulkCampusId}
+                      onChange={(campusId) => {
+                        setBulkCampusId(campusId);
+                        setBulkClassId('all');
+                      }}
+                      placeholder="All Campuses"
+                      searchPlaceholder="Search campuses…"
+                      options={[
+                        { value: 'all', label: 'All Campuses' },
+                        ...(scopeUser ? campusesForUser(scopeUser, campuses) : campuses).map((campus) => ({ value: campus.id, label: campus.campusName })),
+                      ]}
+                    />
+                  ) : (
+                    <div className="vibrant-input flex items-center text-sm font-bold text-slate-600 dark:text-slate-300">
+                      {campuses.find((campus) => campus.id === bulkCampusId)?.campusName || 'Your campus'}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Class</label>
+                  <SearchableSelect
+                    value={bulkClassId}
+                    onChange={setBulkClassId}
+                    placeholder="All Classes"
+                    searchPlaceholder="Search classes…"
+                    options={[
+                      { value: 'all', label: 'All Classes' },
+                      ...classes
+                        .filter((row) => bulkCampusId === 'all' || row.campusId === bulkCampusId)
+                        .slice()
+                        .sort((a, b) => classOptionLabel(a).localeCompare(classOptionLabel(b), undefined, { numeric: true }))
+                        .map((row) => ({
+                          value: row.id,
+                          label: classOptionLabel(row, bulkCampusId === 'all' ? campuses.find((campus) => campus.id === row.campusId)?.campusName : undefined),
+                        })),
+                    ]}
                   />
                 </div>
               </div>
@@ -2143,7 +2206,7 @@ export default function FeeManagement() {
                   </div>
                 )}
               </div>
-              <p className="mt-3 text-xs text-slate-500">Leave this empty for every voucher. Paid and Unpaid narrow the payment. Monthly and Admission narrow the fee type. The download is a PDF, ordered by class. Monthly fee and other collection are separate PDF files.</p>
+              <p className="mt-3 text-xs text-slate-500">Pick a campus, a class, or both. Leave them on All to include every voucher for the month. The file is a PDF. Monthly fee and other collection are separate PDF files.</p>
               <div className="flex gap-3 pt-6">
                 <button type="button" onClick={() => setBulkDownloadOpen(false)} className="vibrant-btn-secondary flex-1" disabled={bulkDownloading}>Cancel</button>
                 <button type="button" onClick={downloadAllVouchers} disabled={bulkDownloading} className="flex-1 vibrant-btn-primary py-3 text-[10px] font-black uppercase disabled:opacity-50">
