@@ -30,9 +30,12 @@ import {
   ensureRoleSchema,
   seedAppRoles,
   seedMissingModulePermissions,
+  backfillFeePagePermissions,
   fetchPermissionsForRole,
   hasPermission,
   invalidatePermissionCache,
+  isKuickpayRole,
+  lockFeePageForKuickpay,
   permissionsToRows,
   emptyPermissionMap,
   isSuperAdminRole,
@@ -217,6 +220,29 @@ function requireFeeAction(action: PermissionAction) {
             message:
               "Forbidden — enable Fees (Update) or Quick Pay permissions for this role in Role Management.",
           });
+          return;
+        }
+        next();
+      })
+      .catch((err) => next(err));
+  };
+}
+
+/** Extra fee-page switch. Super Admin and Kuickpay skip it and keep today's access. */
+function requireFeeFeature(moduleKey: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.auth) {
+      res.status(401).json({ message: "Unauthorized" });
+      return;
+    }
+    if (isSuperAdminRole(req.auth.role) || isKuickpayRole(req.auth.role)) {
+      next();
+      return;
+    }
+    getRolePermissions(req.auth.role)
+      .then((perms) => {
+        if (!hasPermission(perms, moduleKey, "view", req.auth.role)) {
+          res.status(403).json({ message: "Forbidden — this fee action is turned off for your role" });
           return;
         }
         next();
@@ -1718,6 +1744,9 @@ async function ensureAdmissionExtendedSchema(pool: tediousSql.ConnectionPool): P
   `);
 }
 
+/** Temporary: skip the startup DDL that checks and patches tables. Turn back on when schema changes need to be applied. */
+const STARTUP_SCHEMA_VERIFY = false;
+
 async function connectToDb() {
   try {
     await initSqlDriver();
@@ -1731,13 +1760,20 @@ async function connectToDb() {
     pool = await sql.connect(sqlConfig);
     console.log("✅ Connected to MSSQL successfully");
 
+    if (!STARTUP_SCHEMA_VERIFY) {
+      console.log("Startup database schema verify is off.");
+    }
+
+    if (STARTUP_SCHEMA_VERIFY) {
     try {
       await ensureAdmissionExtendedSchema(pool);
     } catch (admissionSchemaEarlyErr) {
       console.error("Error applying admission extended schema (early):", admissionSchemaEarlyErr);
     }
+    }
 
     // Ensure outstanding_fees column exists in Students table
+    if (STARTUP_SCHEMA_VERIFY) {
     try {
       await pool.request().query(`
         IF NOT EXISTS (
@@ -2422,7 +2458,9 @@ async function connectToDb() {
     } catch (schemaErr) {
       console.error("Error verifying database schema:", schemaErr);
     }
+    }
 
+    if (STARTUP_SCHEMA_VERIFY) {
     try {
       await pool.request().query(`
         IF EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('Fees') AND name = 'kuickpay_consumer_number')
@@ -2435,7 +2473,9 @@ async function connectToDb() {
     } catch (kuickpayIdxErr) {
       console.error("Error creating Kuickpay consumer number index:", kuickpayIdxErr);
     }
+    }
 
+    if (STARTUP_SCHEMA_VERIFY) {
     try {
       await pool.request().query(`
         IF OBJECT_ID('UserCampuses', 'U') IS NULL
@@ -2465,17 +2505,20 @@ async function connectToDb() {
     } catch (userCampusesErr) {
       console.error("Error ensuring UserCampuses table:", userCampusesErr);
     }
+    }
 
     await seedAdmin();
     await seedDemoUsers();
-    await migrateFeeStructuresSession(pool);
-    await ensureScalingSchema(pool);
-    await ensureRoleSchema(pool);
-    try {
-      await ensureAdmissionExtendedSchema(pool);
-      console.log("Admission extended schema verified (tracking_no, student_bform, documents)");
-    } catch (admissionSchemaErr) {
-      console.error("Error applying admission extended schema:", admissionSchemaErr);
+    if (STARTUP_SCHEMA_VERIFY) {
+      await migrateFeeStructuresSession(pool);
+      await ensureScalingSchema(pool);
+      await ensureRoleSchema(pool);
+      try {
+        await ensureAdmissionExtendedSchema(pool);
+        console.log("Admission extended schema verified (tracking_no, student_bform, documents)");
+      } catch (admissionSchemaErr) {
+        console.error("Error applying admission extended schema:", admissionSchemaErr);
+      }
     }
     try {
       const renamed = await normalizeStaffUsernames(pool);
@@ -2486,6 +2529,7 @@ async function connectToDb() {
     await seedAppRoles(pool);
     try {
       await seedMissingModulePermissions(pool);
+      await backfillFeePagePermissions(pool);
     } catch (missingPermErr) {
       console.error("Error seeding missing module permissions:", missingPermErr);
     }
@@ -2500,7 +2544,7 @@ async function connectToDb() {
       console.error("Error seeding Kuickpay Admin:", kuickErr);
     }
     try {
-      await ensureBookstoreSchema(pool);
+      if (STARTUP_SCHEMA_VERIFY) await ensureBookstoreSchema(pool);
       await seedBookstoreStores(pool);
     } catch (bookstoreSchemaErr) {
       console.error("Error applying bookstore schema:", bookstoreSchemaErr);
@@ -3114,7 +3158,10 @@ async function startServer() {
           VALUES (@id, @name, @description, @isSystem, 1, GETDATE())
         `);
 
-      const permissions = (req.body.permissions || emptyPermissionMap()) as PermissionMap;
+      const permissions = lockFeePageForKuickpay(
+        name,
+        (req.body.permissions || emptyPermissionMap()) as PermissionMap
+      );
       for (const row of permissionsToRows(id, permissions)) {
         await pool.request()
           .input("id", row.id)
@@ -3185,7 +3232,10 @@ async function startServer() {
         return res.status(403).json({ message: "Super Admin permissions cannot be modified" });
       }
 
-      const permissions = (req.body.permissions || req.body || emptyPermissionMap()) as PermissionMap;
+      const permissions = lockFeePageForKuickpay(
+        String(role.name || ""),
+        (req.body.permissions || req.body || emptyPermissionMap()) as PermissionMap
+      );
       await pool.request().input("roleId", req.params.id).query("DELETE FROM AppRolePermissions WHERE roleId = @roleId");
       for (const row of permissionsToRows(req.params.id, permissions)) {
         await pool.request()
@@ -5757,7 +5807,7 @@ async function startServer() {
   });
 
   // Generate Monthly Fees Route — enqueues async background job
-  app.post("/api/generate-monthly-fees", requireFeeAction("create"), async (req, res) => {
+  app.post("/api/generate-monthly-fees", requireFeeAction("create"), requireFeeFeature("fees-bulk"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -5818,7 +5868,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/fee-generation-jobs/:id", requireFeeAction("view"), async (req, res) => {
+  app.get("/api/fee-generation-jobs/:id", requireFeeAction("view"), requireFeeFeature("fees-bulk"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -5855,7 +5905,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/fees/export", requireFeeAction("view"), async (req, res) => {
+  app.post("/api/fees/export", requireFeeAction("view"), requireFeeFeature("fees-download"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -5907,7 +5957,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/fees/export/:id", requireFeeAction("view"), async (req, res) => {
+  app.get("/api/fees/export/:id", requireFeeAction("view"), requireFeeFeature("fees-download"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -5931,7 +5981,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/fees/export/:id/download", requireFeeAction("view"), async (req, res) => {
+  app.get("/api/fees/export/:id/download", requireFeeAction("view"), requireFeeFeature("fees-download"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -5977,7 +6027,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/fee-generation-runs", requireFeeAction("view"), async (req, res) => {
+  app.get("/api/fee-generation-runs", requireFeeAction("view"), requireFeeFeature("fees-runs"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -6032,7 +6082,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/fees/single-voucher", requireFeeAction("create"), async (req, res) => {
+  app.post("/api/fees/single-voucher", requireFeeAction("create"), requireFeeFeature("fees-single"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -6223,7 +6273,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/fees/custom-voucher", requireFeeAction("create"), async (req, res) => {
+  app.post("/api/fees/custom-voucher", requireFeeAction("create"), requireFeeFeature("fees-custom"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -6341,7 +6391,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/fees/student-ledger/:studentId", requireFeeAction("view"), async (req, res) => {
+  app.get("/api/fees/student-ledger/:studentId", requireFeeAction("view"), requireFeeFeature("fees-ledger"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -6404,7 +6454,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/fees/extra-charge", requireFeeAction("create"), async (req, res) => {
+  app.post("/api/fees/extra-charge", requireFeeAction("create"), requireFeeFeature("fees-extra"), async (req, res) => {
     try {
       if (!pool || !pool.connected) await connectToDb();
       if (!pool) return res.status(503).json({ message: "Database connection not available" });
@@ -7152,7 +7202,7 @@ async function startServer() {
   });
 
   // Legacy ERP fee master import (rptFeeMaster — monthly vouchers + outstanding)
-  app.post("/api/import-fees", requireFeeAction("create"), upload.single("file"), async (req: Request, res: Response) => {
+  app.post("/api/import-fees", requireFeeAction("create"), requireFeeFeature("fees-import"), upload.single("file"), async (req: Request, res: Response) => {
     if (!req.file) {
       return res.status(400).json({ message: "No file uploaded. Please select a valid .xlsx file." });
     }

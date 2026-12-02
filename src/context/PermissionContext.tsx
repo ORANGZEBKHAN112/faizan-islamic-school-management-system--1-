@@ -1,5 +1,5 @@
 import { createContext, ReactNode, useCallback, useContext, useMemo } from 'react';
-import { PermissionAction, PermissionMap, hasPermission as checkPermission, isSuperAdminRole } from '../config/permissions';
+import { PermissionAction, PermissionMap, hasPermission as checkPermission, isSuperAdminRole, isFeePageModule, canUseFeeFeature } from '../config/permissions';
 
 interface PermissionContextValue {
   permissions: PermissionMap;
@@ -29,6 +29,7 @@ export function PermissionProvider({ permissions = {}, role, children }: Permiss
   const can = useCallback(
     (moduleKey: string, action: PermissionAction = 'view') => {
       if (isSuperAdminRole(role)) return true;
+      if (isFeePageModule(moduleKey)) return canUseFeeFeature(permissions, moduleKey, role);
       return checkPermission(permissions, moduleKey, action, role);
     },
     [permissions, role]

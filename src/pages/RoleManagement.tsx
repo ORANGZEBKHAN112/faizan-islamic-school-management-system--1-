@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import TranslatedPageHeader from '../components/TranslatedPageHeader';
 import { dataService } from '../services/dataService';
 import { AppRole, PermissionMap, PermissionModuleDef } from '../types';
-import { emptyPermissionMap, fullPermissionMap, SUPER_ADMIN_ROLE } from '../config/permissions';
+import { emptyPermissionMap, isKuickpayRole, SUPER_ADMIN_ROLE } from '../config/permissions';
 import { useConfirm } from '../context/ConfirmContext';
 import { usePermissions } from '../context/PermissionContext';
 import { useI18n } from '../context/I18nContext';
@@ -35,16 +35,23 @@ export default function RoleManagement() {
 
   const selectedRole = roles.find((r) => r.id === selectedRoleId) ?? null;
   const isSuperAdmin = selectedRole?.name === SUPER_ADMIN_ROLE;
+  const feePageLocked = isSuperAdmin || isKuickpayRole(selectedRole?.name);
 
   const groupedModules = useMemo(() => {
     const groups = new Map<string, PermissionModuleDef[]>();
     for (const mod of modules) {
+      if (mod.group === 'Fee page') continue;
       const list = groups.get(mod.group) ?? [];
       list.push(mod);
       groups.set(mod.group, list);
     }
     return Array.from(groups.entries());
   }, [modules]);
+
+  const feePageModules = useMemo(
+    () => modules.filter((mod) => mod.group === 'Fee page'),
+    [modules]
+  );
 
   const loadRoles = async () => {
     const rows = await dataService.fetchAppRoles();
@@ -81,7 +88,11 @@ export default function RoleManagement() {
     const loadPerms = async () => {
       try {
         if (roles.find((r) => r.id === selectedRoleId)?.name === SUPER_ADMIN_ROLE) {
-          setPermissions(fullPermissionMap());
+          const map = emptyPermissionMap(modules.map((mod) => mod.key));
+          for (const key of Object.keys(map)) {
+            map[key] = { view: true, create: true, update: true, delete: true };
+          }
+          setPermissions(map);
           return;
         }
         const map = await dataService.fetchRolePermissions(selectedRoleId);
@@ -111,6 +122,17 @@ export default function RoleManagement() {
       ...prev,
       [moduleKey]: { view: value, create: value, update: value, delete: value },
     }));
+  };
+
+  const toggleFeeFeature = (moduleKey: string) => {
+    if (!canUpdate('roles') || feePageLocked) return;
+    setPermissions((prev) => {
+      const on = !prev[moduleKey]?.view;
+      return {
+        ...prev,
+        [moduleKey]: { view: on, create: on, update: on, delete: on },
+      };
+    });
   };
 
   const handleSavePermissions = async () => {
@@ -337,6 +359,39 @@ export default function RoleManagement() {
                   </tbody>
                 </table>
               </div>
+
+              {feePageModules.length > 0 && (
+                <div className="border-t border-slate-100 dark:border-slate-800 px-6 py-5 space-y-4">
+                  <div>
+                    <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Fee page</p>
+                    <p className="text-sm text-slate-500 mt-1">
+                      {feePageLocked
+                        ? 'Super Admin and Kuickpay keep every fee tab and tool. These switches do not change that role.'
+                        : 'Choose which fee-page tabs and tools this role can use.'}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                    {feePageModules.map((mod) => {
+                      const on = feePageLocked || Boolean(permissions[mod.key]?.view);
+                      return (
+                        <label
+                          key={mod.key}
+                          className="flex items-center gap-3 rounded-2xl border border-slate-100 dark:border-slate-800 px-4 py-3"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            disabled={!canUpdate('roles') || feePageLocked}
+                            onChange={() => toggleFeeFeature(mod.key)}
+                            className="w-4 h-4 accent-primary cursor-pointer disabled:cursor-not-allowed"
+                          />
+                          <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">{mod.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <div className="p-12 text-center text-slate-500">Select a role to manage access.</div>

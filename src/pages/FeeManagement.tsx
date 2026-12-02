@@ -86,7 +86,14 @@ function splitBulkKinds(kinds: string[]) {
 export default function FeeManagement() {
   const { t } = useI18n();
   const confirm = useConfirm();
-  const { canCreate } = usePermissions();
+  const { can } = usePermissions();
+  const allowHistory = can('fees-history');
+  const allowRuns = can('fees-runs');
+  const allowBulk = can('fees-bulk');
+  const allowSingle = can('fees-single');
+  const allowCustom = can('fees-custom');
+  const allowLedger = can('fees-ledger');
+  const allowDownload = can('fees-download');
   const [searchParams, setSearchParams] = useSearchParams();
   const urlCampusId = searchParams.get('campusId');
   const urlStudentId = searchParams.get('studentId') || '';
@@ -247,6 +254,20 @@ export default function FeeManagement() {
 
   const getVoucherRemaining = (voucher: Fee) =>
     voucher.balanceAmount ?? Math.max(0, getVoucherGrossPayable(voucher) - (voucher.paidAmount || 0));
+
+  useEffect(() => {
+    const allowed: Record<typeof activeTab, boolean> = {
+      vouchers: allowHistory,
+      runs: allowRuns,
+      generate: allowBulk,
+      single: allowSingle,
+      custom: allowCustom,
+      ledger: allowLedger,
+    };
+    if (allowed[activeTab]) return;
+    const next = (['vouchers', 'runs', 'generate', 'single', 'custom', 'ledger'] as const).find((id) => allowed[id]);
+    if (next) setActiveTab(next);
+  }, [activeTab, allowHistory, allowRuns, allowBulk, allowSingle, allowCustom, allowLedger]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -923,7 +944,7 @@ export default function FeeManagement() {
               accept=".xlsx"
               className="hidden"
             />
-            <PermissionGate module="fees" action="create">
+            <PermissionGate module="fees-import" action="view">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
@@ -935,7 +956,7 @@ export default function FeeManagement() {
                 {isImportingFees ? 'Importing…' : 'Import fees Excel'}
               </motion.button>
             </PermissionGate>
-            <PermissionGate module="fees" action="create">
+            <PermissionGate module="fees-extra" action="view">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
@@ -946,6 +967,7 @@ export default function FeeManagement() {
                 Extra charge
               </motion.button>
             </PermissionGate>
+            {allowDownload && (
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
@@ -955,6 +977,7 @@ export default function FeeManagement() {
               <Download className="w-4 h-4" />
               Bulk download
             </motion.button>
+            )}
           </>
         }
       />
@@ -1068,6 +1091,7 @@ export default function FeeManagement() {
 
       {/* Main Tabs */}
       <div className="segmented">
+        {allowHistory && (
         <button
           onClick={() => setActiveTab('vouchers')}
           className={`segmented-item ${
@@ -1081,6 +1105,8 @@ export default function FeeManagement() {
             Voucher History
           </div>
         </button>
+        )}
+        {allowRuns && (
         <button
           onClick={() => setActiveTab('runs')}
           className={`segmented-item ${
@@ -1094,7 +1120,8 @@ export default function FeeManagement() {
             Run Logs
           </div>
         </button>
-        {canCreate('fees') && (
+        )}
+        {allowBulk && (
         <button
           onClick={() => setActiveTab('generate')}
           className={`segmented-item ${
@@ -1109,7 +1136,7 @@ export default function FeeManagement() {
           </div>
         </button>
         )}
-        {canCreate('fees') && (
+        {allowSingle && (
         <button
           onClick={() => setActiveTab('single')}
           className={`segmented-item ${
@@ -1121,7 +1148,7 @@ export default function FeeManagement() {
           Single
         </button>
         )}
-        {canCreate('fees') && (
+        {allowCustom && (
         <button
           onClick={() => setActiveTab('custom')}
           className={`segmented-item ${
@@ -1133,6 +1160,7 @@ export default function FeeManagement() {
           Customize
         </button>
         )}
+        {allowLedger && (
         <button
           onClick={() => setActiveTab('ledger')}
           className={`segmented-item ${
@@ -1143,19 +1171,26 @@ export default function FeeManagement() {
         >
           Fee Ledger
         </button>
+        )}
       </div>
 
-      {(activeTab === 'single' || activeTab === 'custom' || activeTab === 'ledger') && (
+      {!allowHistory && !allowRuns && !allowBulk && !allowSingle && !allowCustom && !allowLedger && (
+        <div className="vibrant-card p-10 text-center text-sm text-slate-500">
+          No fee-page tools are turned on for this role.
+        </div>
+      )}
+
+      {((activeTab === 'single' && allowSingle) || (activeTab === 'custom' && allowCustom) || (activeTab === 'ledger' && allowLedger)) && (
         <SingleVoucherPanel
           mode={activeTab === 'single' ? 'single' : activeTab === 'custom' ? 'custom' : 'ledger'}
           onCreated={() => {
             refreshVouchers();
-            setActiveTab('vouchers');
+            if (allowHistory) setActiveTab('vouchers');
           }}
         />
       )}
 
-      {activeTab === 'generate' && (
+      {activeTab === 'generate' && allowBulk && (
         <motion.div 
           id="bulk-generation"
           initial={{ opacity: 0 }}
@@ -1356,12 +1391,14 @@ export default function FeeManagement() {
                       </div>
                     </div>
                   )}
+                  {allowHistory && (
                   <button 
                     onClick={() => setActiveTab('vouchers')}
                     className="text-[10px] font-black text-primary uppercase tracking-widest hover:underline"
                   >
                     View generated vouchers →
                   </button>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-col items-center text-center space-y-4">
@@ -1379,7 +1416,7 @@ export default function FeeManagement() {
         </motion.div>
       )}
 
-      {activeTab === 'runs' && (
+      {activeTab === 'runs' && allowRuns && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -1390,12 +1427,14 @@ export default function FeeManagement() {
               <h4 className="text-sm font-black uppercase tracking-widest text-slate-700 dark:text-slate-200">Fee Generation Runs</h4>
               <p className="text-[10px] font-medium uppercase tracking-widest text-slate-500 mt-1">Recent billing runs and skip diagnostics</p>
             </div>
+            {allowBulk && (
             <button
               onClick={() => setActiveTab('generate')}
               className="text-[10px] font-black uppercase tracking-widest text-primary hover:underline"
             >
               New Run →
             </button>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-start border-collapse">
@@ -1440,7 +1479,7 @@ export default function FeeManagement() {
         </motion.div>
       )}
 
-      {activeTab === 'vouchers' && (
+      {activeTab === 'vouchers' && allowHistory && (
         <motion.div 
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
