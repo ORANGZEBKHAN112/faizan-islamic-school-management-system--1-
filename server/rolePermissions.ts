@@ -48,6 +48,7 @@ function isNameBasedFeeCollector(roleName: string): boolean {
 
 export const APP_MODULES: AppModuleDef[] = [
   { key: "dashboard", label: "Dashboard", group: "Overview" },
+  { key: "chat", label: "Internal Chat", group: "Communication" },
   { key: "users", label: "Users", group: "Administration" },
   { key: "roles", label: "Role Management", group: "Administration" },
   { key: "campuses", label: "Campuses", group: "Administration" },
@@ -104,6 +105,7 @@ export function fullPermissionMap(): PermissionMap {
 const viewOnly = (): ModulePermission => ({ view: true, create: false, update: false, delete: false });
 const none = (): ModulePermission => ({ view: false, create: false, update: false, delete: false });
 const rw = (): ModulePermission => ({ view: true, create: true, update: true, delete: false });
+const chatAccess = (): ModulePermission => ({ view: true, create: true, update: false, delete: false });
 const crudNoDelete = (): ModulePermission => ({ view: true, create: true, update: true, delete: false });
 
 function attachFeePageDefaults(roles: Record<string, PermissionMap>): Record<string, PermissionMap> {
@@ -131,6 +133,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = attachFee
   "Super Admin": buildMap(APP_MODULES.map((m) => [m.key, full()])),
   Admin: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["users", none()],
     ["roles", none()],
     ["campuses", full()],
@@ -152,12 +155,14 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = attachFee
   ]),
   Teacher: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["students", viewOnly()],
     ["exams", crudNoDelete()],
     ["exam-attendance", crudNoDelete()],
   ]),
   Principal: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["campuses", viewOnly()],
     ["classes", full()],
     ["staff", viewOnly()],
@@ -174,6 +179,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = attachFee
   ]),
   Accountant: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["fees", full()],
     ["expenses", full()],
     ["reports", viewOnly()],
@@ -182,13 +188,17 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = attachFee
   /** Fee desk: same fee generate/pay rights as Admin finance, plus Kuickpay setup. */
   "Kuickpay Admin": buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["students", viewOnly()],
     ["fees", full()],
     ["expenses", none()],
     ["reports", viewOnly()],
     ["quickpay", full()],
   ]),
-  Student: buildMap([["dashboard", viewOnly()]]),
+  Student: buildMap([
+    ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
+  ]),
 });
 
 export function lockFeePageForKuickpay(roleName: string, permissions: PermissionMap): PermissionMap {
@@ -602,6 +612,28 @@ export async function seedMissingModulePermissions(pool: ConnectionPool): Promis
         `);
       invalidatePermissionCache(roleName);
     }
+  }
+}
+
+/** Give internal chat to roles that do not have a saved row yet. Existing choices stay as they are. */
+export async function backfillChatPermissions(pool: ConnectionPool): Promise<void> {
+  const roles = await pool.request().query(`SELECT id, name FROM AppRoles`);
+  for (const role of roles.recordset as Array<{ id: string; name: string }>) {
+    if (isSuperAdminRole(role.name)) continue;
+    const existing = await pool.request()
+      .input("roleId", role.id)
+      .input("moduleKey", "chat")
+      .query("SELECT id FROM AppRolePermissions WHERE roleId = @roleId AND moduleKey = @moduleKey");
+    if (existing.recordset.length > 0) continue;
+    await pool.request()
+      .input("id", crypto.randomUUID())
+      .input("roleId", role.id)
+      .input("moduleKey", "chat")
+      .query(`
+        INSERT INTO AppRolePermissions (id, roleId, moduleKey, canView, canCreate, canUpdate, canDelete)
+        VALUES (@id, @roleId, @moduleKey, 1, 1, 0, 0)
+      `);
+    invalidatePermissionCache(role.name);
   }
 }
 

@@ -80,6 +80,7 @@ export const PATH_TO_MODULE: Record<string, string> = {
   '/expenses': 'expenses',
   '/reports': 'reports',
   '/quickpay': 'quickpay',
+  '/chat': 'chat',
 };
 
 export const ALL_MODULE_KEYS = [...new Set(Object.values(PATH_TO_MODULE))];
@@ -148,6 +149,7 @@ export function firstAccessiblePath(
     '/books',
     '/fee-settings',
     '/quickpay',
+    '/chat',
   ];
   for (const path of order) {
     const moduleKey = PATH_TO_MODULE[path];

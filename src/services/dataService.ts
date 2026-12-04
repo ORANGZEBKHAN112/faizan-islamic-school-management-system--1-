@@ -1,5 +1,5 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios';
-import type { User, AppRole, PermissionMap, PermissionModuleDef, Fee, FeeDefaulterRow, ClassCollectionRow, DailyCollectionReport, ExamReport, ExamMeritRow, ExamCumulative } from '../types';
+import type { User, AppRole, PermissionMap, PermissionModuleDef, Fee, FeeDefaulterRow, ClassCollectionRow, DailyCollectionReport, ExamReport, ExamMeritRow, ExamCumulative, ChatConversation, ChatPerson, ChatMessage, ChatMessagesPage } from '../types';
 
 const API_BASE_URL = '/api';
 const REFERENCE_COLLECTIONS = new Set(['campuses', 'classes']);
@@ -1007,5 +1007,49 @@ export const dataService = {
 
   async deleteAppRole(id: string) {
     await api.delete(`/app-roles/${id}`);
+  },
+
+  async fetchChatUnread() {
+    const response = await api.get<{ count: number }>('/chat/unread');
+    return response.data.count;
+  },
+
+  async fetchChatPeople(q: string) {
+    const response = await api.get<ChatPerson[]>('/chat/people', { params: { q } });
+    return response.data;
+  },
+
+  async fetchChatConversations() {
+    const response = await api.get<ChatConversation[]>('/chat/conversations');
+    return response.data;
+  },
+
+  async openChat(userId: string) {
+    const response = await api.post<ChatConversation>('/chat/conversations', { userId });
+    return response.data;
+  },
+
+  async fetchChatMessages(conversationId: string, after?: string) {
+    const response = await api.get<ChatMessagesPage>(`/chat/conversations/${conversationId}/messages`, {
+      params: after ? { after } : undefined,
+    });
+    return response.data;
+  },
+
+  async sendChatMessage(conversationId: string, body: string, file?: File) {
+    const form = new FormData();
+    form.append('body', body);
+    if (file) form.append('file', file);
+    const response = await api.post<ChatMessage>(`/chat/conversations/${conversationId}/messages`, form);
+    return response.data;
+  },
+
+  async markChatRead(conversationId: string) {
+    await api.post(`/chat/conversations/${conversationId}/read`);
+  },
+
+  async fetchChatAttachmentBlob(id: string) {
+    const response = await api.get<Blob>(`/chat/attachments/${id}`, { responseType: 'blob' });
+    return response.data;
   },
 };

@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 fiss-erp-deploy.zip
+data/chat-uploads/

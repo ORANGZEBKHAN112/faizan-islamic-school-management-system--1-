@@ -534,4 +534,41 @@ WHERE kuickpay_consumer_number IS NOT NULL
 -- Note: default admin (username 'admin', password 'admin123') is also seeded on server startup.
 -- For a full role seed set, run Database/02_seed_users_roles.sql after schema.
 
+-- Internal chat. Fresh databases get these tables here; existing databases get them from server/chat.ts on startup.
+CREATE TABLE ChatConversations (
+    id NVARCHAR(50) NOT NULL PRIMARY KEY,
+    pairKey NVARCHAR(110) NULL,
+    createdOn DATETIME NOT NULL DEFAULT GETDATE(),
+    lastMessageAt DATETIME NULL,
+    lastMessagePreview NVARCHAR(300) NULL
+);
+CREATE UNIQUE INDEX UX_ChatConversations_pairKey ON ChatConversations(pairKey) WHERE pairKey IS NOT NULL;
+
+CREATE TABLE ChatParticipants (
+    conversationId NVARCHAR(50) NOT NULL,
+    userId NVARCHAR(50) NOT NULL,
+    lastReadAt DATETIME NULL,
+    CONSTRAINT PK_ChatParticipants PRIMARY KEY (conversationId, userId)
+);
+CREATE INDEX IX_ChatParticipants_userId ON ChatParticipants(userId);
+
+CREATE TABLE ChatMessages (
+    id NVARCHAR(50) NOT NULL PRIMARY KEY,
+    conversationId NVARCHAR(50) NOT NULL,
+    senderId NVARCHAR(50) NOT NULL,
+    body NVARCHAR(MAX) NULL,
+    createdOn DATETIME NOT NULL DEFAULT GETDATE()
+);
+CREATE INDEX IX_ChatMessages_conversation_created ON ChatMessages(conversationId, createdOn);
+
+CREATE TABLE ChatAttachments (
+    id NVARCHAR(50) NOT NULL PRIMARY KEY,
+    messageId NVARCHAR(50) NOT NULL,
+    originalName NVARCHAR(255) NOT NULL,
+    storedName NVARCHAR(255) NOT NULL,
+    mimeType NVARCHAR(120) NOT NULL,
+    fileSize INT NOT NULL
+);
+CREATE INDEX IX_ChatAttachments_messageId ON ChatAttachments(messageId);
+
 -- Bookstore module (DDL applied at runtime via server/bookstore/schema.ts — see BookCatalog, BookstoreStores, BookInventoryLedger, etc.)

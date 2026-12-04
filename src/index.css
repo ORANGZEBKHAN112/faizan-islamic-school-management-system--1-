@@ -369,6 +369,17 @@ html[dir='rtl'] .table-scroll-viewport::after {
   }
 }
 
+.chat-wallpaper {
+  background-color: #efeae2;
+  background-image: radial-gradient(rgba(11, 20, 26, 0.06) 0.8px, transparent 0.8px);
+  background-size: 16px 16px;
+}
+
+.dark .chat-wallpaper {
+  background-color: #0b141a;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.04) 0.8px, transparent 0.8px);
+}
+
 .shimmer {
   background-image: linear-gradient(
     90deg,

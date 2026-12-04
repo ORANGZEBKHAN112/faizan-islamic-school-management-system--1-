@@ -31,6 +31,7 @@ import {
   seedAppRoles,
   seedMissingModulePermissions,
   backfillFeePagePermissions,
+  backfillChatPermissions,
   fetchPermissionsForRole,
   hasPermission,
   invalidatePermissionCache,
@@ -88,6 +89,7 @@ import {
 } from "./server/kuickpayBps.js";
 import { ensureBookstoreSchema, seedBookstoreStores } from "./server/bookstore/schema.js";
 import { registerBookstoreRoutes } from "./server/bookstore/routes.js";
+import { ensureChatSchema, registerChatRoutes } from "./server/chat.js";
 import {
   applyCourseKuickpayPayment,
   courseVoucherBill,
@@ -2530,6 +2532,7 @@ async function connectToDb() {
     try {
       await seedMissingModulePermissions(pool);
       await backfillFeePagePermissions(pool);
+      await backfillChatPermissions(pool);
     } catch (missingPermErr) {
       console.error("Error seeding missing module permissions:", missingPermErr);
     }
@@ -5553,6 +5556,19 @@ async function startServer() {
   app.post("/api/v1/BillInquiry", handleKuickpayBillInquiry);
   app.post("/api/v1/BillPayment", handleKuickpayBillPayment);
   app.post("/api/v1/payment", handleKuickpayBillPayment);
+
+  registerChatRoutes(app, {
+    getPool: () => pool,
+    connectToDb,
+    requireChat: (action) => requireModulePermission("chat", action),
+    sendServerError,
+  });
+
+  try {
+    if (pool) await ensureChatSchema(pool);
+  } catch (chatSchemaErr) {
+    console.error("Error ensuring chat schema:", chatSchemaErr);
+  }
 
   registerBookstoreRoutes(app, {
     getPool: () => pool,
