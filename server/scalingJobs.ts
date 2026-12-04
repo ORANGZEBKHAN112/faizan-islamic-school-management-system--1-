@@ -445,7 +445,12 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
           const existingResult = await new sql.Request(transaction)
             .input("m", month)
             .input("y", year)
-            .query(`SELECT student_id FROM Fees WHERE month = @m AND year = @y AND fee_type IN ('Monthly', 'Admission')`);
+            .query(`
+              SELECT student_id FROM Fees
+              WHERE month = @m AND year = @y
+                AND fee_type IN ('Monthly', 'Admission')
+                AND ISNULL(status, '') NOT IN ('Cancelled', 'Carried Forward')
+            `);
           const existingStudentIds = new Set(
             existingResult.recordset.map((r: { student_id: string }) => r.student_id)
           );
@@ -459,8 +464,9 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
             if (existingStudentIds.has(student.student_id)) continue;
 
             let arrears = 0;
-            if (includeArrears && month === firstGenerationMonth && Number(student.legacy_arrears || 0) > 0) {
-              arrears = Number(student.legacy_arrears || 0);
+            const legacyArrears = Number(student.legacy_arrears || 0);
+            const outstandingFees = Number(student.outstanding_fees || 0);
+            if (includeArrears && month === firstGenerationMonth && legacyArrears > 0) {
               await new sql.Request(transaction)
                 .input("sId", student.student_id)
                 .query(`
@@ -473,9 +479,10 @@ export async function runFeeGenerationJob(pool: sql.ConnectionPool, jobId: strin
             }
 
             if (includeArrears && month === firstGenerationMonth) {
-              const carryForwardDue = Number(student.outstanding_fees || 0);
+              // outstanding_fees already includes open Arrears vouchers, so do not add legacy_arrears again.
+              const carryForwardDue = Math.max(outstandingFees, legacyArrears);
               if (carryForwardDue > 0) {
-                arrears += carryForwardDue;
+                arrears = carryForwardDue;
                 await new sql.Request(transaction)
                   .input("studentId", student.student_id)
                   .input("year", year)

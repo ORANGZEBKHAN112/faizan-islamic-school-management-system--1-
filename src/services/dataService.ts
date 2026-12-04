@@ -821,6 +821,8 @@ export const dataService = {
         tuitionFee: number;
         balanceAmount: number;
         paidAmount: number;
+        arrears?: number;
+        carriedArrears?: number;
         label: string;
       }>;
       totalArrears: number;

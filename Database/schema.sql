@@ -522,9 +522,12 @@ CREATE INDEX IX_Fees_student_year_month_status ON Fees(student_id, year, month, 
 CREATE INDEX IX_Fees_year_month_status_campus ON Fees(year, month, status) INCLUDE (student_id, balance_amount, paid_amount);
 CREATE INDEX IX_Fees_student_id_created ON Fees(student_id, created_at DESC);
 CREATE INDEX IX_Students_campus_class_status ON Students(campus_id, class_id, status);
+-- Cancelled and Carried Forward rows stay for the ledger and do not block a replacement voucher.
 CREATE UNIQUE INDEX UX_Fees_monthly_admission_student_month_year
 ON Fees(student_id, month, year, fee_type)
-WHERE fee_type IN ('Monthly', 'Admission');
+WHERE fee_type IN ('Monthly', 'Admission')
+  AND status <> 'Cancelled'
+  AND status <> 'Carried Forward';
 -- Same tran_auth_id allowed on different Kuickpay consumer numbers
 CREATE UNIQUE INDEX UX_Fees_kuickpay_consumer_transaction_ref
 ON Fees(kuickpay_consumer_number, transaction_ref)

@@ -1239,6 +1239,40 @@ function legacyCampusCode(raw: unknown): string {
   return id ? `LEG-${id}` : "";
 }
 
+/** Arrears already rolled onto a voucher, excluding the fee that voucher also bills. */
+function carriedArrearsOnVoucher(row: {
+  amount?: unknown;
+  tuitionFee?: unknown;
+  admissionFee?: unknown;
+  securityFee?: unknown;
+  registrationFee?: unknown;
+  examFee?: unknown;
+  transportFee?: unknown;
+  miscFee?: unknown;
+  arrears?: unknown;
+  discountAmount?: unknown;
+  fineAmount?: unknown;
+  balanceAmount?: unknown;
+  paidAmount?: unknown;
+}): number {
+  const n = (v: unknown) => {
+    const x = Number(v || 0);
+    return Number.isFinite(x) ? x : 0;
+  };
+  const components =
+    n(row.tuitionFee) + n(row.admissionFee) + n(row.securityFee) + n(row.registrationFee) +
+    n(row.examFee) + n(row.transportFee) + n(row.miscFee);
+  const feeBase = components > 0 ? components : n(row.amount);
+  const implied = Math.max(
+    0,
+    n(row.balanceAmount) + n(row.paidAmount) - feeBase - n(row.fineAmount) + n(row.discountAmount),
+  );
+  const column = n(row.arrears);
+  if (feeBase > 0 && column > implied) return implied;
+  if (column > 0) return column;
+  return implied;
+}
+
 async function recomputeStudentOutstanding(studentId: string, tx?: tediousSql.Transaction): Promise<void> {
   const req = tx ? new sql.Request(tx) : pool.request();
   await req
@@ -1991,12 +2025,15 @@ async function connectToDb() {
             SELECT student_id, month, year, fee_type
             FROM Fees
             WHERE fee_type IN ('Monthly', 'Admission')
+              AND ISNULL(status, '') NOT IN ('Cancelled', 'Carried Forward')
             GROUP BY student_id, month, year, fee_type
             HAVING COUNT(*) > 1
           )
           CREATE UNIQUE INDEX UX_Fees_monthly_admission_student_month_year
             ON Fees(student_id, month, year, fee_type)
-            WHERE fee_type IN ('Monthly', 'Admission');
+            WHERE fee_type IN ('Monthly', 'Admission')
+              AND status <> 'Cancelled'
+              AND status <> 'Carried Forward';
 
         -- Kuickpay: same tran_auth_id may appear on different consumer numbers — drop global unique on transaction_ref
         IF EXISTS (
@@ -2421,6 +2458,39 @@ async function connectToDb() {
       console.log("Verified database schema (Students and Transactions tables)");
     } catch (schemaErr) {
       console.error("Error verifying database schema:", schemaErr);
+    }
+
+    try {
+      await pool.request().query(`
+        IF EXISTS (
+          SELECT 1 FROM sys.indexes
+          WHERE name = 'UX_Fees_monthly_admission_student_month_year'
+            AND object_id = OBJECT_ID('Fees')
+            AND (filter_definition IS NULL OR filter_definition NOT LIKE '%Cancelled%')
+        )
+          DROP INDEX UX_Fees_monthly_admission_student_month_year ON Fees;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM sys.indexes
+          WHERE name = 'UX_Fees_monthly_admission_student_month_year'
+            AND object_id = OBJECT_ID('Fees')
+        )
+          AND NOT EXISTS (
+            SELECT student_id, month, year, fee_type
+            FROM Fees
+            WHERE fee_type IN ('Monthly', 'Admission')
+              AND ISNULL(status, '') NOT IN ('Cancelled', 'Carried Forward')
+            GROUP BY student_id, month, year, fee_type
+            HAVING COUNT(*) > 1
+          )
+          CREATE UNIQUE INDEX UX_Fees_monthly_admission_student_month_year
+            ON Fees(student_id, month, year, fee_type)
+            WHERE fee_type IN ('Monthly', 'Admission')
+              AND status <> 'Cancelled'
+              AND status <> 'Carried Forward';
+      `);
+    } catch (feeIdxErr) {
+      console.error("Error rebuilding monthly voucher unique index:", feeIdxErr);
     }
 
     try {
@@ -6067,6 +6137,7 @@ async function startServer() {
           SELECT TOP 1 id FROM Fees
           WHERE student_id = @studentId AND month = @month AND year = @year
             AND fee_type IN ('Monthly', 'Admission')
+            AND ISNULL(status, '') NOT IN ('Cancelled', 'Carried Forward')
         `);
       if (existing.recordset[0]) {
         return res.status(409).json({ message: "A monthly/admission voucher already exists for this student and period", feeId: existing.recordset[0].id });
@@ -6189,34 +6260,51 @@ async function startServer() {
           id, month, year, fee_type AS feeType, status,
           ISNULL(amount, 0) AS amount,
           ISNULL(tuition_fee, 0) AS tuitionFee,
+          ISNULL(admission_fee, 0) AS admissionFee,
+          ISNULL(security_fee, 0) AS securityFee,
+          ISNULL(registration_fee, 0) AS registrationFee,
+          ISNULL(exam_fee, 0) AS examFee,
+          ISNULL(transport_fee, 0) AS transportFee,
+          ISNULL(misc_fee, 0) AS miscFee,
+          ISNULL(arrears, 0) AS arrears,
+          ISNULL(discount_amount, 0) AS discountAmount,
+          ISNULL(fine_amount, 0) AS fineAmount,
           ISNULL(balance_amount, 0) AS balanceAmount,
           ISNULL(paid_amount, 0) AS paidAmount,
           months_label AS monthsLabel
         FROM Fees
         WHERE student_id = @studentId
-          AND status IN ('Unpaid', 'Partially Paid')
+          AND status IN ('Unpaid', 'Partially Paid', 'Overdue', 'Pending')
           AND ISNULL(balance_amount, 0) > 0
         ORDER BY year ASC, month ASC, created_at ASC
       `);
 
       const months = pending.recordset.map((r: {
         id: string; month: number; year: number; feeType: string; status: string;
-        amount: number; tuitionFee: number; balanceAmount: number; paidAmount: number; monthsLabel?: string;
-      }) => ({
-        id: r.id,
-        key: `${r.year}-${String(r.month).padStart(2, "0")}-${r.id}`,
-        month: r.month,
-        year: r.year,
-        feeType: r.feeType,
-        status: r.status,
-        amount: Number(r.amount || 0),
-        tuitionFee: Number(r.tuitionFee || 0),
-        balanceAmount: Number(r.balanceAmount || 0),
-        paidAmount: Number(r.paidAmount || 0),
-        label: `${new Date(r.year, (r.month || 1) - 1, 1).toLocaleString("default", { month: "short" })} ${r.year} · ${r.feeType} · Rs. ${Number(r.balanceAmount || 0).toLocaleString()}`,
-      }));
+        amount: number; tuitionFee: number; admissionFee: number; securityFee: number;
+        registrationFee: number; examFee: number; transportFee: number; miscFee: number;
+        arrears: number; discountAmount: number; fineAmount: number;
+        balanceAmount: number; paidAmount: number; monthsLabel?: string;
+      }) => {
+        const carriedArrears = carriedArrearsOnVoucher(r);
+        return {
+          id: r.id,
+          key: `${r.year}-${String(r.month).padStart(2, "0")}-${r.id}`,
+          month: r.month,
+          year: r.year,
+          feeType: r.feeType,
+          status: r.status,
+          amount: Number(r.amount || 0),
+          tuitionFee: Number(r.tuitionFee || 0),
+          balanceAmount: Number(r.balanceAmount || 0),
+          paidAmount: Number(r.paidAmount || 0),
+          arrears: Number(r.arrears || 0),
+          carriedArrears,
+          label: `${new Date(r.year, (r.month || 1) - 1, 1).toLocaleString("default", { month: "short" })} ${r.year} · ${r.feeType} · Rs. ${Number(r.balanceAmount || 0).toLocaleString()}`,
+        };
+      });
 
-      const totalArrears = months.reduce((s: number, m: { balanceAmount: number }) => s + m.balanceAmount, 0);
+      const totalArrears = months.reduce((s: number, m: { carriedArrears: number }) => s + m.carriedArrears, 0);
       res.json({ student, months, totalArrears });
     } catch (err) {
       sendServerError(res, err, "Error fetching pending fee summary");
@@ -6245,7 +6333,7 @@ async function startServer() {
         discountAmount = 0,
         fineAmount = 0,
         paidAmount: reqPaidAmount = 0,
-        pendingMonthKeys,
+        thisMonthAmount: reqThisMonthAmount,
         description,
         feeType: reqFeeType,
       } = req.body;
@@ -6260,15 +6348,11 @@ async function startServer() {
       const ex = Number(examFee) || 0;
       const tr = Number(transportFee) || 0;
       const mi = Number(miscFee) || 0;
-      const ar = Number(arrears) || 0;
+      let ar = Number(arrears) || 0;
       const disc = Number(discountAmount) || 0;
       const fine = Number(fineAmount) || 0;
       const paid = Math.max(0, Number(reqPaidAmount) || 0);
       const amount = t + a + sec + reg + ex + tr + mi;
-      const gross = amount + ar + fine - disc;
-      if (gross <= 0) {
-        return res.status(400).json({ message: "Custom voucher total must be greater than zero" });
-      }
 
       const studentResult = await pool.request().input("id", studentId).query(`
         SELECT s.id, s.campus_id, cp.campus_name FROM Students s
@@ -6282,61 +6366,183 @@ async function startServer() {
       const campusErr = await assertCampusWrite(authUser, student.campus_id);
       if (campusErr) return res.status(403).json({ message: campusErr });
 
-      const appliedPaid = Math.min(paid, gross);
-      const balanceAmount = Math.max(0, gross - appliedPaid);
+      const periodFees = await pool.request()
+        .input("studentId", studentId)
+        .input("month", month)
+        .input("year", year)
+        .query(`
+          SELECT
+            id, status, fee_type,
+            ISNULL(amount, 0) AS amount,
+            ISNULL(tuition_fee, 0) AS tuitionFee,
+            ISNULL(admission_fee, 0) AS admissionFee,
+            ISNULL(security_fee, 0) AS securityFee,
+            ISNULL(registration_fee, 0) AS registrationFee,
+            ISNULL(exam_fee, 0) AS examFee,
+            ISNULL(transport_fee, 0) AS transportFee,
+            ISNULL(misc_fee, 0) AS miscFee,
+            ISNULL(arrears, 0) AS arrears,
+            ISNULL(discount_amount, 0) AS discountAmount,
+            ISNULL(fine_amount, 0) AS fineAmount,
+            ISNULL(balance_amount, 0) AS balanceAmount,
+            ISNULL(paid_amount, 0) AS paidAmount
+          FROM Fees
+          WHERE student_id = @studentId AND month = @month AND year = @year
+            AND fee_type IN ('Monthly', 'Admission')
+            AND ISNULL(status, '') NOT IN ('Cancelled', 'Carried Forward')
+        `);
+      const replaceable = periodFees.recordset.filter((row: { status?: string; paidAmount?: number }) =>
+        Number(row.paidAmount || 0) <= 0 && !["Paid", "Partially Paid"].includes(String(row.status || ""))
+      );
+      const blocked = periodFees.recordset.find((row: { status?: string; paidAmount?: number }) =>
+        Number(row.paidAmount || 0) > 0 || ["Paid", "Partially Paid"].includes(String(row.status || ""))
+      );
+      if (blocked) {
+        return res.status(409).json({
+          message: "This month's voucher already has a payment, so it cannot be replaced. Reverse the payment first.",
+        });
+      }
+
+      const replacedBalance = replaceable.reduce((sum: number, row: { balanceAmount?: number }) => sum + Number(row.balanceAmount || 0), 0);
+      const roundMoney = (value: number) => Math.round(value * 100) / 100;
+      const extras = a + sec + reg + ex + tr + mi;
+      const requestedThisMonth = Number(reqThisMonthAmount);
+      const splitting = Number.isFinite(requestedThisMonth) && requestedThisMonth > 0 && replacedBalance > 0;
+      const obligation = splitting
+        ? roundMoney(Math.max(0, replacedBalance + extras + fine - disc))
+        : roundMoney(Math.max(0, amount + ar + fine - disc));
+      const charge = splitting ? roundMoney(Math.min(requestedThisMonth, obligation)) : obligation;
+      const forward = splitting ? roundMoney(Math.max(0, obligation - charge)) : 0;
+      if (charge <= 0) {
+        return res.status(400).json({ message: "This month's voucher amount must be greater than zero" });
+      }
+
+      const appliedPaid = Math.min(paid, charge);
+      const balanceAmount = roundMoney(Math.max(0, charge - appliedPaid));
       const status = balanceAmount <= 0 ? "Paid" : appliedPaid > 0 ? "Partially Paid" : "Unpaid";
       const dueDate = reqDueDate || new Date(year, month - 1, 10).toISOString().split("T")[0];
       const validityDate = reqValidityDate || new Date(year, month, 0).toISOString().split("T")[0];
-      const feeType = reqFeeType === "Arrears" || reqFeeType === "Fine" || reqFeeType === "Admission" ? reqFeeType : "Monthly";
-      const monthsLabel = Array.isArray(pendingMonthKeys) && pendingMonthKeys.length
-        ? `Pending months: ${pendingMonthKeys.join(", ")}`
-        : (description || `Custom — ${month}/${year}`);
+      const feeType = reqFeeType === "Admission" ? "Admission" : "Monthly";
+      const rawLabel = description
+        ? String(description)
+        : (forward > 0 ? `This month ${charge}. ${forward} carried to next month` : `Custom — ${month}/${year}`);
+      const monthsLabel = rawLabel.slice(0, 100);
       const id = crypto.randomUUID();
+      const arrearsId = forward > 0 ? crypto.randomUUID() : "";
 
-      await pool.request()
-        .input("id", id)
-        .input("student_id", studentId)
-        .input("amount", amount > 0 ? amount : gross)
-        .input("month", month)
-        .input("year", year)
-        .input("due_date", dueDate)
-        .input("validity_date", validityDate)
-        .input("fee_type", feeType)
-        .input("tuition_fee", t)
-        .input("admission_fee", a)
-        .input("security_fee", sec)
-        .input("registration_fee", reg)
-        .input("exam_fee", ex)
-        .input("transport_fee", tr)
-        .input("misc_fee", mi)
-        .input("arrears", ar)
-        .input("discount_amount", disc)
-        .input("fine_amount", fine)
-        .input("balance_amount", balanceAmount)
-        .input("paid_amount", appliedPaid)
-        .input("status", status)
-        .input("campus_name_snapshot", student.campus_name || null)
-        .input("months_label", monthsLabel)
-        .query(`
-          INSERT INTO Fees (
-            id, student_id, amount, month, year, status, due_date, validity_date, fee_type,
-            tuition_fee, admission_fee, security_fee, registration_fee, exam_fee, transport_fee, misc_fee,
-            arrears, discount_amount, fine_amount, balance_amount, paid_amount, campus_name_snapshot, months_label
-          ) VALUES (
-            @id, @student_id, @amount, @month, @year, @status, @due_date, @validity_date, @fee_type,
-            @tuition_fee, @admission_fee, @security_fee, @registration_fee, @exam_fee, @transport_fee, @misc_fee,
-            @arrears, @discount_amount, @fine_amount, @balance_amount, @paid_amount, @campus_name_snapshot, @months_label
-          )
-        `);
+      const transaction = new sql.Transaction(pool);
+      await transaction.begin();
+      let replacedCount = 0;
+      try {
+        if (replaceable.length > 0) {
+          const cancelled = await new sql.Request(transaction)
+            .input("studentId", studentId)
+            .input("month", month)
+            .input("year", year)
+            .query(`
+              UPDATE Fees
+              SET status = 'Cancelled',
+                  balance_amount = 0,
+                  months_label = LEFT(CONCAT(N'Replaced by custom voucher. ', ISNULL(months_label, N'')), 100)
+              WHERE student_id = @studentId AND month = @month AND year = @year
+                AND fee_type IN ('Monthly', 'Admission')
+                AND status IN ('Unpaid', 'Overdue', 'Pending')
+                AND ISNULL(paid_amount, 0) = 0
+            `);
+          replacedCount = cancelled.rowsAffected?.[0] ?? replaceable.length;
+        }
+
+        await new sql.Request(transaction)
+          .input("id", id)
+          .input("student_id", studentId)
+          .input("amount", splitting ? charge : amount)
+          .input("month", month)
+          .input("year", year)
+          .input("due_date", dueDate)
+          .input("validity_date", validityDate)
+          .input("fee_type", feeType)
+          .input("tuition_fee", splitting ? charge : t)
+          .input("admission_fee", splitting ? 0 : a)
+          .input("security_fee", splitting ? 0 : sec)
+          .input("registration_fee", splitting ? 0 : reg)
+          .input("exam_fee", splitting ? 0 : ex)
+          .input("transport_fee", splitting ? 0 : tr)
+          .input("misc_fee", splitting ? 0 : mi)
+          .input("arrears", splitting ? 0 : ar)
+          .input("discount_amount", splitting ? 0 : disc)
+          .input("fine_amount", splitting ? 0 : fine)
+          .input("balance_amount", balanceAmount)
+          .input("paid_amount", appliedPaid)
+          .input("status", status)
+          .input("campus_name_snapshot", student.campus_name || null)
+          .input("months_label", monthsLabel)
+          .query(`
+            INSERT INTO Fees (
+              id, student_id, amount, month, year, status, due_date, validity_date, fee_type,
+              tuition_fee, admission_fee, security_fee, registration_fee, exam_fee, transport_fee, misc_fee,
+              arrears, discount_amount, fine_amount, balance_amount, paid_amount, campus_name_snapshot, months_label
+            ) VALUES (
+              @id, @student_id, @amount, @month, @year, @status, @due_date, @validity_date, @fee_type,
+              @tuition_fee, @admission_fee, @security_fee, @registration_fee, @exam_fee, @transport_fee, @misc_fee,
+              @arrears, @discount_amount, @fine_amount, @balance_amount, @paid_amount, @campus_name_snapshot, @months_label
+            )
+          `);
+
+        if (forward > 0 && arrearsId) {
+          await new sql.Request(transaction)
+            .input("id", arrearsId)
+            .input("student_id", studentId)
+            .input("amount", forward)
+            .input("month", month)
+            .input("year", year)
+            .input("due_date", dueDate)
+            .input("validity_date", validityDate)
+            .input("campus_name_snapshot", student.campus_name || null)
+            .input("months_label", `Carried to next month from ${month}/${year}`.slice(0, 100))
+            .query(`
+              INSERT INTO Fees (
+                id, student_id, amount, month, year, status, due_date, validity_date, fee_type,
+                arrears, balance_amount, paid_amount, campus_name_snapshot, months_label
+              ) VALUES (
+                @id, @student_id, @amount, @month, @year, 'Unpaid', @due_date, @validity_date, 'Arrears',
+                0, @amount, 0, @campus_name_snapshot, @months_label
+              )
+            `);
+        }
+        await transaction.commit();
+      } catch (txErr) {
+        try { await transaction.rollback(); } catch { /* already rolled back */ }
+        throw txErr;
+      }
 
       await recomputeStudentOutstanding(studentId);
       const kuickpayConsumerNumber = await ensureKuickpayConsumerNumber(pool, id);
       res.status(201).json({
-        id, amount: amount > 0 ? amount : gross, balanceAmount, paidAmount: appliedPaid, status, feeType,
+        id,
+        amount: splitting ? charge : amount,
+        arrears: forward,
+        balanceAmount,
+        forwardedArrears: forward,
+        arrearsVoucherId: arrearsId || null,
+        paidAmount: appliedPaid,
+        status,
+        feeType,
+        replacedCount,
         kuickpayConsumerNumber,
-        message: "Custom voucher created",
+        message: forward > 0
+          ? `This month voucher is ${charge.toLocaleString()}. ${forward.toLocaleString()} moved to arrears for the next fee run.`
+          : (replacedCount > 0
+            ? "Custom voucher created. The previous voucher for this month was cancelled."
+            : "Custom voucher created"),
       });
     } catch (err) {
+      const dbNumber = (err as { number?: number })?.number;
+      const dbMessage = err instanceof Error ? err.message : String(err);
+      if (dbNumber === 2601 || dbNumber === 2627 || /UX_Fees_monthly_admission|duplicate key/i.test(dbMessage)) {
+        return res.status(409).json({
+          message: "A monthly voucher for this student and month is still active. Cancel it and try again.",
+        });
+      }
       sendServerError(res, err, "Error creating custom voucher");
     }
   });
@@ -6396,7 +6602,10 @@ async function startServer() {
         summary: {
           voucherCount: vouchers.recordset.length,
           totalPaid: vouchers.recordset.reduce((s: number, v: { paidAmount?: number }) => s + Number(v.paidAmount || 0), 0),
-          totalOutstanding: vouchers.recordset.reduce((s: number, v: { balanceAmount?: number }) => s + Number(v.balanceAmount || 0), 0),
+          totalOutstanding: vouchers.recordset.reduce((s: number, v: { balanceAmount?: number; status?: string }) => {
+            if (v.status === "Cancelled" || v.status === "Carried Forward") return s;
+            return s + Number(v.balanceAmount || 0);
+          }, 0),
         },
       });
     } catch (err) {

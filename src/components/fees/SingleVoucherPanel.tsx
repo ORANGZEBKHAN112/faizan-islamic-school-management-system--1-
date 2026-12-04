@@ -36,6 +36,7 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
   const [validityDate, setValidityDate] = useState(defaultValidityDate(now.getFullYear(), now.getMonth() + 1));
   const [session, setSession] = useState(deriveAcademicSession(now.getFullYear(), now.getMonth() + 1));
   const [submitting, setSubmitting] = useState(false);
+  const [thisMonthAmount, setThisMonthAmount] = useState(0);
   const [custom, setCustom] = useState({
     admissionFee: 0,
     securityFee: 0,
@@ -59,6 +60,9 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
     feeType: string;
     balanceAmount: number;
     tuitionFee: number;
+    amount: number;
+    carriedArrears: number;
+    paidAmount: number;
     label: string;
   }>>([]);
   const [pendingLoading, setPendingLoading] = useState(false);
@@ -111,9 +115,27 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
       try {
         const data = await dataService.fetchPendingFeeSummary(studentId);
         if (cancelled) return;
-        setPendingMonths(data.months || []);
-        setCustom((prev) => ({ ...prev, arrears: Number(data.totalArrears || 0), paidAmount: 0 }));
-        setPendingMonthKey('');
+        const months = (data.months || []).map((row) => ({
+          ...row,
+          amount: Number(row.amount || 0),
+          carriedArrears: Number(row.carriedArrears ?? 0),
+          paidAmount: Number(row.paidAmount || 0),
+        }));
+        const match = months.find((row) => row.month === month && row.year === year)
+          || [...months].reverse().find((row) => row.feeType === 'Monthly' || row.feeType === 'Admission')
+          || null;
+        setPendingMonths(months);
+        if (match) {
+          setPendingMonthKey(match.key);
+          setMonth(match.month);
+          setYear(match.year);
+          setThisMonthAmount(Number(match.balanceAmount || 0));
+          setCustom((prev) => ({ ...prev, arrears: 0, paidAmount: 0 }));
+        } else {
+          setPendingMonthKey('');
+          setThisMonthAmount(0);
+          setCustom((prev) => ({ ...prev, arrears: 0, paidAmount: 0 }));
+        }
       } catch (err) {
         console.error(err);
         if (!cancelled) {
@@ -132,14 +154,26 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
     [pendingMonths, pendingMonthKey]
   );
 
-  const selectedMonthTuition = selectedPending?.tuitionFee || selectedPending?.balanceAmount || 0;
+  const selectedMonthTuition = selectedPending
+    ? (selectedPending.tuitionFee > 0 ? selectedPending.tuitionFee : selectedPending.amount || 0)
+    : 0;
+  const otherOpenBalance = useMemo(
+    () => pendingMonths
+      .filter((row) => row.key !== pendingMonthKey)
+      .reduce((sum, row) => sum + Number(row.balanceAmount || 0), 0),
+    [pendingMonths, pendingMonthKey],
+  );
 
-  const customTotal = useMemo(() => {
-    const amount =
-      selectedMonthTuition + custom.admissionFee + custom.securityFee + custom.registrationFee + custom.examFee +
-      custom.transportFee + custom.miscFee;
-    return Math.max(0, amount + custom.arrears + custom.fineAmount - custom.discountAmount);
-  }, [custom, selectedMonthTuition]);
+  const obligation = useMemo(() => {
+    const extras =
+      custom.admissionFee + custom.securityFee + custom.registrationFee + custom.examFee +
+      custom.transportFee + custom.miscFee + custom.fineAmount - custom.discountAmount;
+    return Math.max(0, Number(selectedPending?.balanceAmount || 0) + extras);
+  }, [custom, selectedPending]);
+  const chargeNow = Math.min(Math.max(0, thisMonthAmount), obligation);
+  const forwardedArrears = Math.max(0, obligation - chargeNow);
+
+  const customTotal = chargeNow;
 
   const voucherAmount = useMemo(() => {
     if (custom.paidAmount > 0) return Math.min(custom.paidAmount, customTotal);
@@ -169,38 +203,41 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
 
   const createCustom = async () => {
     if (!studentId) return toast.error('Select a student');
-    if (customTotal <= 0) return toast.error('Total must be greater than zero');
+    if (selectedPending && selectedPending.paidAmount > 0) {
+      return toast.error('This month’s voucher already has a payment. Reverse it before customizing.');
+    }
+    if (chargeNow <= 0) return toast.error('Enter the amount the parent can pay this month');
     const useMonth = selectedPending?.month || month;
     const useYear = selectedPending?.year || year;
     setSubmitting(true);
     try {
-      await dataService.createCustomVoucher({
+      const created = await dataService.createCustomVoucher({
         studentId,
         month: useMonth,
         year: useYear,
         dueDate,
         validityDate,
-        tuitionFee: selectedMonthTuition,
+        thisMonthAmount: chargeNow,
+        tuitionFee: 0,
         admissionFee: custom.admissionFee,
         securityFee: custom.securityFee,
         registrationFee: custom.registrationFee,
         examFee: custom.examFee,
         transportFee: custom.transportFee,
         miscFee: custom.miscFee,
-        arrears: custom.arrears,
+        arrears: 0,
         discountAmount: custom.discountAmount,
         fineAmount: custom.fineAmount,
         paidAmount: custom.paidAmount,
         feeType: custom.feeType,
         description: custom.description,
-        pendingMonthKeys: pendingMonthKey
-          ? [pendingMonthKey]
-          : pendingMonths.map((m) => `${m.month}/${m.year}`),
-      });
+        pendingMonthKeys: [`${useMonth}/${useYear}`],
+      }) as { message?: string };
       toast.success(
-        custom.paidAmount > 0 && custom.paidAmount < customTotal
-          ? `Partial voucher created for ${formatMoney(voucherAmount)}`
-          : 'Custom voucher created'
+        created?.message
+          || (custom.paidAmount > 0 && custom.paidAmount < customTotal
+            ? `Partial voucher created for ${formatMoney(voucherAmount)}`
+            : 'Custom voucher created')
       );
       onCreated?.();
     } catch (err) {
@@ -274,7 +311,7 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
             {mode === 'single'
               ? 'Generate one monthly voucher from the campus fee structure.'
               : mode === 'custom'
-                ? 'Select pending months, auto-load arrears, and optionally enter a partial paid amount.'
+                ? 'Charge only what the parent can pay this month. The rest stays as arrears and is added on the next month’s fee.'
                 : 'Search a student to view voucher and payment history.'}
           </p>
         </div>
@@ -357,6 +394,7 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
                   if (row) {
                     setMonth(row.month);
                     setYear(row.year);
+                    setThisMonthAmount(Number(row.balanceAmount || 0));
                   }
                 }}
                 placeholder={pendingLoading ? 'Loading pending months…' : (pendingMonths.length ? 'Select pending month' : 'No pending months')}
@@ -365,20 +403,25 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
               />
               {selectedPending && (
                 <p className="mt-1 text-xs text-slate-500">
-                  Selected balance: {formatMoney(selectedPending.balanceAmount)}
+                  This month fee {formatMoney(selectedMonthTuition)} · open balance {formatMoney(selectedPending.balanceAmount)}
+                  {selectedPending.paidAmount > 0 ? ' · this voucher has a payment and cannot be replaced' : ''}
                 </p>
               )}
             </div>
             <div>
-              <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 ms-1">Total arrears (auto)</label>
+              <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 ms-1">This month voucher</label>
               <input
                 type="number"
                 min={0}
                 className="vibrant-input font-black"
-                value={custom.arrears}
-                onChange={(e) => setCustom({ ...custom, arrears: Number(e.target.value) || 0 })}
+                value={thisMonthAmount || ''}
+                onChange={(e) => setThisMonthAmount(Number(e.target.value) || 0)}
+                placeholder="e.g. 8000"
               />
-              <p className="mt-1 text-xs text-slate-500">Loaded from unpaid / partially paid vouchers.</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Amount the parent can pay now. Full open balance is {formatMoney(obligation)}.
+                {otherOpenBalance > 0 ? ` Other unpaid vouchers (${formatMoney(otherOpenBalance)}) stay open.` : ''}
+              </p>
             </div>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
@@ -436,19 +479,21 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
             <div className="text-sm text-slate-700 dark:text-slate-200 space-y-1">
-              <p className="font-black">Total due: {formatMoney(customTotal)}</p>
+              <p className="font-black">This month: {formatMoney(chargeNow)}</p>
               <p className="text-xs text-slate-500">
-                Voucher amount: {formatMoney(voucherAmount)}
-                {custom.paidAmount > 0 && custom.paidAmount < customTotal ? ' (partial payment)' : ''}
+                Arrears for next month: {formatMoney(forwardedArrears)}. The current {formatMoney(selectedPending?.balanceAmount || selectedMonthTuition)} voucher is cancelled so it is not billed twice.
+              </p>
+              <p className="text-xs text-slate-500">
+                {custom.paidAmount > 0 && custom.paidAmount < chargeNow ? `Recording ${formatMoney(Math.min(custom.paidAmount, chargeNow))} as paid on this month’s voucher.` : 'The arrears voucher stays unpaid until the next fee run.'}
               </p>
             </div>
             <button
               type="button"
-              disabled={submitting || !studentId}
+              disabled={submitting || !studentId || (selectedPending?.paidAmount || 0) > 0}
               onClick={createCustom}
               className="vibrant-btn-primary px-8 py-3 disabled:opacity-50"
             >
-              {submitting ? 'Creating…' : 'Create custom voucher'}
+              {submitting ? 'Creating…' : 'Create this month voucher'}
             </button>
           </div>
         </div>
