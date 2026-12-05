@@ -173,13 +173,6 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
   const chargeNow = Math.min(Math.max(0, thisMonthAmount), obligation);
   const forwardedArrears = Math.max(0, obligation - chargeNow);
 
-  const customTotal = chargeNow;
-
-  const voucherAmount = useMemo(() => {
-    if (custom.paidAmount > 0) return Math.min(custom.paidAmount, customTotal);
-    return customTotal;
-  }, [custom.paidAmount, customTotal]);
-
   const createSingle = async () => {
     if (!studentId) return toast.error('Select a student');
     setSubmitting(true);
@@ -228,17 +221,11 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
         arrears: 0,
         discountAmount: custom.discountAmount,
         fineAmount: custom.fineAmount,
-        paidAmount: custom.paidAmount,
         feeType: custom.feeType,
         description: custom.description,
         pendingMonthKeys: [`${useMonth}/${useYear}`],
       }) as { message?: string };
-      toast.success(
-        created?.message
-          || (custom.paidAmount > 0 && custom.paidAmount < customTotal
-            ? `Partial voucher created for ${formatMoney(voucherAmount)}`
-            : 'Custom voucher created')
-      );
+      toast.success(created?.message || 'Custom voucher created. It stays unpaid until the parent pays.');
       onCreated?.();
     } catch (err) {
       toast.error((err as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Failed to create custom voucher');
@@ -446,17 +433,6 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
                 />
               </div>
             ))}
-            <div>
-              <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 ms-1">Paid amount (partial OK)</label>
-              <input
-                type="number"
-                min={0}
-                className="vibrant-input ring-2 ring-primary/30"
-                value={custom.paidAmount || ''}
-                onChange={(e) => setCustom({ ...custom, paidAmount: Number(e.target.value) || 0 })}
-                placeholder="e.g. 5000"
-              />
-            </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
@@ -484,7 +460,7 @@ export default function SingleVoucherPanel({ mode, onCreated }: Props) {
                 Arrears for next month: {formatMoney(forwardedArrears)}. The current {formatMoney(selectedPending?.balanceAmount || selectedMonthTuition)} voucher is cancelled so it is not billed twice.
               </p>
               <p className="text-xs text-slate-500">
-                {custom.paidAmount > 0 && custom.paidAmount < chargeNow ? `Recording ${formatMoney(Math.min(custom.paidAmount, chargeNow))} as paid on this month’s voucher.` : 'The arrears voucher stays unpaid until the next fee run.'}
+                This only creates the voucher. It stays unpaid until the parent pays from the voucher list.
               </p>
             </div>
             <button

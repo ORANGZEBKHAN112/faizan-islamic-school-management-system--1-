@@ -6332,7 +6332,6 @@ async function startServer() {
         arrears = 0,
         discountAmount = 0,
         fineAmount = 0,
-        paidAmount: reqPaidAmount = 0,
         thisMonthAmount: reqThisMonthAmount,
         description,
         feeType: reqFeeType,
@@ -6351,7 +6350,6 @@ async function startServer() {
       let ar = Number(arrears) || 0;
       const disc = Number(discountAmount) || 0;
       const fine = Number(fineAmount) || 0;
-      const paid = Math.max(0, Number(reqPaidAmount) || 0);
       const amount = t + a + sec + reg + ex + tr + mi;
 
       const studentResult = await pool.request().input("id", studentId).query(`
@@ -6417,9 +6415,9 @@ async function startServer() {
         return res.status(400).json({ message: "This month's voucher amount must be greater than zero" });
       }
 
-      const appliedPaid = Math.min(paid, charge);
-      const balanceAmount = roundMoney(Math.max(0, charge - appliedPaid));
-      const status = balanceAmount <= 0 ? "Paid" : appliedPaid > 0 ? "Partially Paid" : "Unpaid";
+      const appliedPaid = 0;
+      const balanceAmount = charge;
+      const status = "Unpaid";
       const dueDate = reqDueDate || new Date(year, month - 1, 10).toISOString().split("T")[0];
       const validityDate = reqValidityDate || new Date(year, month, 0).toISOString().split("T")[0];
       const feeType = reqFeeType === "Admission" ? "Admission" : "Monthly";
