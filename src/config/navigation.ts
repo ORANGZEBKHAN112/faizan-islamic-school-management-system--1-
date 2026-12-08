@@ -18,6 +18,7 @@ import {
   ClipboardList,
   TrendingDown,
   Shield,
+  MessageCircle,
 } from 'lucide-react';
 import { UserRole } from '../types';
 import { moduleFromPath } from './permissions';
@@ -63,6 +64,19 @@ export const NAV_MODULES: NavModuleDef[] = [
         roles: ['Super Admin', 'Admin', 'Principal', 'Teacher', 'Accountant', 'Student', 'Kuickpay Admin'],
         moduleKey: 'dashboard',
         roleLabelKeys: { Student: 'nav.myPortal' },
+      },
+    ],
+  },
+  {
+    id: 'communication',
+    labelKey: 'nav.modules.communication',
+    items: [
+      {
+        nameKey: 'nav.chat',
+        path: '/chat',
+        icon: MessageCircle,
+        roles: ['Super Admin', 'Admin', 'Principal', 'Teacher', 'Accountant', 'Student', 'Kuickpay Admin'],
+        moduleKey: 'chat',
       },
     ],
   },

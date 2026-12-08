@@ -15,6 +15,49 @@ export function isSuperAdminRole(roleName: string | null | undefined): boolean {
   return String(roleName || '').trim() === SUPER_ADMIN_ROLE;
 }
 
+/** Keep in sync with FEE_PAGE_FEATURES in server/rolePermissions.ts */
+export const FEE_PAGE_FEATURES: Array<{ key: string; inherits: 'view' | 'create' }> = [
+  { key: 'fees-history', inherits: 'view' },
+  { key: 'fees-runs', inherits: 'view' },
+  { key: 'fees-bulk', inherits: 'create' },
+  { key: 'fees-single', inherits: 'create' },
+  { key: 'fees-custom', inherits: 'create' },
+  { key: 'fees-ledger', inherits: 'view' },
+  { key: 'fees-download', inherits: 'view' },
+  { key: 'fees-import', inherits: 'create' },
+  { key: 'fees-extra', inherits: 'create' },
+];
+
+export function isFeePageModule(moduleKey: string): boolean {
+  return FEE_PAGE_FEATURES.some((feature) => feature.key === moduleKey);
+}
+
+export function isKuickpayRole(roleName: string | null | undefined): boolean {
+  const role = String(roleName || '').trim().toLowerCase();
+  return role.includes('kuickpay') || role.includes('quickpay');
+}
+
+/**
+ * Fee-page switch. Super Admin and Kuickpay always pass.
+ * A session saved before these switches existed falls back to the Fees right
+ * so current users keep the tabs they already have until the next login.
+ */
+export function canUseFeeFeature(
+  map: PermissionMap | undefined,
+  moduleKey: string,
+  roleName?: string | null
+): boolean {
+  if (isSuperAdminRole(roleName) || isKuickpayRole(roleName)) return true;
+  const feature = FEE_PAGE_FEATURES.find((item) => item.key === moduleKey);
+  if (!feature) return false;
+  if (map && Object.prototype.hasOwnProperty.call(map, moduleKey)) {
+    return Boolean(map[moduleKey]?.view);
+  }
+  const fees = map?.fees;
+  if (!fees) return false;
+  return feature.inherits === 'create' ? Boolean(fees.create) : Boolean(fees.view);
+}
+
 export const PATH_TO_MODULE: Record<string, string> = {
   '/': 'dashboard',
   '/users': 'users',
@@ -38,6 +81,7 @@ export const PATH_TO_MODULE: Record<string, string> = {
   '/reports': 'reports',
   '/finance-desk': 'finance-desk',
   '/quickpay': 'quickpay',
+  '/chat': 'chat',
 };
 
 export const ALL_MODULE_KEYS = [...new Set(Object.values(PATH_TO_MODULE))];
@@ -107,6 +151,7 @@ export function firstAccessiblePath(
     '/books',
     '/fee-settings',
     '/quickpay',
+    '/chat',
   ];
   for (const path of order) {
     const moduleKey = PATH_TO_MODULE[path];

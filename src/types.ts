@@ -25,6 +25,42 @@ export interface User {
   linkedStudentRoll?: string;
 }
 
+export interface ChatPerson {
+  id: string;
+  fullName: string;
+  username: string;
+  role: string;
+}
+
+export interface ChatAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  body: string;
+  createdOn: string;
+  attachments: ChatAttachment[];
+}
+
+export interface ChatConversation {
+  id: string;
+  otherUser: ChatPerson;
+  lastMessagePreview: string | null;
+  lastMessageAt: string | null;
+  unreadCount: number;
+}
+
+export interface ChatMessagesPage {
+  messages: ChatMessage[];
+  otherLastReadAt: string | null;
+}
+
 export interface AppRole {
   id: string;
   name: string;

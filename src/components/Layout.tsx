@@ -30,6 +30,7 @@ export default function Layout({ user }: LayoutProps) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredTheme());
   const [campusName, setCampusName] = useState<string | null>(null);
+  const [chatUnread, setChatUnread] = useState(0);
   const location = useLocation();
   const { canView } = usePermissions();
   const { t, isRtl } = useI18n();
@@ -39,10 +40,39 @@ export default function Layout({ user }: LayoutProps) {
     [location.pathname, user.role, canView, t]
   );
   const sidebarOffset = isRtl ? 288 : -288;
+  const isChat = location.pathname === '/chat';
 
   useEffect(() => {
     applyTheme(themeMode);
   }, [themeMode]);
+
+  useEffect(() => {
+    if (!canView('chat')) {
+      setChatUnread(0);
+      return;
+    }
+    let cancelled = false;
+    const pull = async () => {
+      try {
+        const count = await dataService.fetchChatUnread();
+        if (!cancelled) setChatUnread(count);
+      } catch {
+        if (!cancelled) setChatUnread(0);
+      }
+    };
+    pull();
+    const timer = window.setInterval(pull, 15000);
+    const onChange = (event: Event) => {
+      const detail = (event as CustomEvent<number>).detail;
+      if (typeof detail === 'number') setChatUnread(detail);
+    };
+    window.addEventListener('chat-unread-changed', onChange);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('chat-unread-changed', onChange);
+    };
+  }, [canView]);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -251,7 +281,12 @@ export default function Layout({ user }: LayoutProps) {
                             className={`nav-item ${active ? 'nav-item-active' : ''}`}
                           >
                             <Icon className="w-4 h-4 shrink-0" />
-                            <span className="truncate">{item.name}</span>
+                            <span className="truncate flex-1">{item.name}</span>
+                            {item.path === '/chat' && chatUnread > 0 && (
+                              <span className={`min-w-5 h-5 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center ${active ? 'bg-white text-primary' : 'bg-primary text-white'}`}>
+                                {chatUnread > 99 ? '99+' : chatUnread}
+                              </span>
+                            )}
                           </Link>
                         </li>
                       );
@@ -331,15 +366,16 @@ export default function Layout({ user }: LayoutProps) {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 lg:p-8 scroll-smooth">
+        <main className={isChat ? 'flex-1 min-h-0 overflow-hidden flex flex-col' : 'flex-1 overflow-y-auto p-4 lg:p-8 scroll-smooth'}>
           <motion.div
             key={location.pathname}
+            className={isChat ? 'flex-1 min-h-0 flex flex-col' : undefined}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
           >
             <Outlet />
-            <DevCredit />
+            {!isChat && <DevCredit />}
           </motion.div>
         </main>
       </div>

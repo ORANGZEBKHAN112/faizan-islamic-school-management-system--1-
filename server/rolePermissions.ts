@@ -18,8 +18,37 @@ export interface AppModuleDef {
   group: string;
 }
 
+/** Fee-page tools. `inherits` is only the default for existing roles: view tabs follow Fees → View, create tools follow Fees → Create. */
+export const FEE_PAGE_FEATURES: Array<AppModuleDef & { inherits: "view" | "create" }> = [
+  { key: "fees-history", label: "Voucher History", group: "Fee page", inherits: "view" },
+  { key: "fees-runs", label: "Run Logs", group: "Fee page", inherits: "view" },
+  { key: "fees-bulk", label: "Bulk Generate", group: "Fee page", inherits: "create" },
+  { key: "fees-single", label: "Single Voucher", group: "Fee page", inherits: "create" },
+  { key: "fees-custom", label: "Customize Voucher", group: "Fee page", inherits: "create" },
+  { key: "fees-ledger", label: "Fee Ledger", group: "Fee page", inherits: "view" },
+  { key: "fees-download", label: "Bulk Download", group: "Fee page", inherits: "view" },
+  { key: "fees-import", label: "Import Fees Excel", group: "Fee page", inherits: "create" },
+  { key: "fees-extra", label: "Extra Charge", group: "Fee page", inherits: "create" },
+];
+
+export function isFeePageModule(moduleKey: string): boolean {
+  return FEE_PAGE_FEATURES.some((feature) => feature.key === moduleKey);
+}
+
+/** Kuickpay / QuickPay roles keep the fee page exactly as it works today. */
+export function isKuickpayRole(roleName: string | null | undefined): boolean {
+  const role = String(roleName || "").trim().toLowerCase();
+  return role.includes("kuickpay") || role.includes("quickpay");
+}
+
+function isNameBasedFeeCollector(roleName: string): boolean {
+  const role = String(roleName || "").trim().toLowerCase();
+  return role.includes("cashier") || role.includes("fee collect") || role.includes("collection");
+}
+
 export const APP_MODULES: AppModuleDef[] = [
   { key: "dashboard", label: "Dashboard", group: "Overview" },
+  { key: "chat", label: "Internal Chat", group: "Communication" },
   { key: "users", label: "Users", group: "Administration" },
   { key: "roles", label: "Role Management", group: "Administration" },
   { key: "campuses", label: "Campuses", group: "Administration" },
@@ -35,6 +64,7 @@ export const APP_MODULES: AppModuleDef[] = [
   { key: "exam-attendance", label: "Exam Attendance", group: "Academics" },
   { key: "fee-settings", label: "Fee Settings", group: "Finance" },
   { key: "fees", label: "Fees", group: "Finance" },
+  ...FEE_PAGE_FEATURES.map(({ key, label, group }) => ({ key, label, group })),
   { key: "expenses", label: "Expenses", group: "Finance" },
   { key: "reports", label: "Reports", group: "Finance" },
   { key: "finance-desk", label: "Finance Desk", group: "Finance Desk" },
@@ -76,7 +106,21 @@ export function fullPermissionMap(): PermissionMap {
 const viewOnly = (): ModulePermission => ({ view: true, create: false, update: false, delete: false });
 const none = (): ModulePermission => ({ view: false, create: false, update: false, delete: false });
 const rw = (): ModulePermission => ({ view: true, create: true, update: true, delete: false });
+const chatAccess = (): ModulePermission => ({ view: true, create: true, update: false, delete: false });
 const crudNoDelete = (): ModulePermission => ({ view: true, create: true, update: true, delete: false });
+
+function attachFeePageDefaults(roles: Record<string, PermissionMap>): Record<string, PermissionMap> {
+  for (const map of Object.values(roles)) {
+    const fees = map.fees ?? none();
+    for (const feature of FEE_PAGE_FEATURES) {
+      const on = feature.inherits === "create" ? Boolean(fees.create) : Boolean(fees.view);
+      map[feature.key] = { view: on, create: on, update: on, delete: on };
+    }
+  }
+  return roles;
+}
+
+const feeAccess = (on: boolean): ModulePermission => ({ view: on, create: on, update: on, delete: on });
 
 function buildMap(entries: Array<[string, ModulePermission]>): PermissionMap {
   const map: PermissionMap = {};
@@ -86,10 +130,11 @@ function buildMap(entries: Array<[string, ModulePermission]>): PermissionMap {
 }
 
 /** Default permissions mirroring legacy hard-coded role gates. */
-export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
+export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = attachFeePageDefaults({
   "Super Admin": buildMap(APP_MODULES.map((m) => [m.key, full()])),
   Admin: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["users", none()],
     ["roles", none()],
     ["campuses", full()],
@@ -112,12 +157,14 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
   ]),
   Teacher: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["students", viewOnly()],
     ["exams", crudNoDelete()],
     ["exam-attendance", crudNoDelete()],
   ]),
   Principal: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["campuses", viewOnly()],
     ["classes", full()],
     ["staff", viewOnly()],
@@ -135,6 +182,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
   ]),
   Accountant: buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["fees", full()],
     ["expenses", full()],
     ["reports", viewOnly()],
@@ -144,6 +192,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
   /** Fee desk: same fee generate/pay rights as Admin finance, plus Kuickpay setup. */
   "Kuickpay Admin": buildMap([
     ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
     ["students", viewOnly()],
     ["fees", full()],
     ["expenses", none()],
@@ -151,8 +200,18 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
     ["finance-desk", viewOnly()],
     ["quickpay", full()],
   ]),
-  Student: buildMap([["dashboard", viewOnly()]]),
-};
+  Student: buildMap([
+    ["dashboard", viewOnly()],
+    ["chat", chatAccess()],
+  ]),
+});
+
+export function lockFeePageForKuickpay(roleName: string, permissions: PermissionMap): PermissionMap {
+  if (!isKuickpayRole(roleName)) return permissions;
+  const next: PermissionMap = { ...permissions };
+  for (const feature of FEE_PAGE_FEATURES) next[feature.key] = feeAccess(true);
+  return next;
+}
 
 const permissionCache = new Map<string, { at: number; map: PermissionMap }>();
 const CACHE_TTL_MS = 30_000;
@@ -168,6 +227,7 @@ export function hasPermission(
   roleName?: string | null
 ): boolean {
   if (isSuperAdminRole(roleName)) return true;
+  if (isFeePageModule(moduleKey) && isKuickpayRole(roleName)) return true;
   if (!map) return false;
   const mod = map[moduleKey];
   if (!mod) return false;
@@ -463,7 +523,71 @@ export async function fetchPermissionsForRole(
   return map;
 }
 
-/** Insert AppRolePermissions rows for new modules (e.g. bookstore) on existing system roles. */
+/**
+ * Add fee-page rows that are not saved yet.
+ * Existing roles keep today's access: voucher history / ledger follow Fees → View,
+ * bulk generate / single / customize follow Fees → Create.
+ * Rows already saved are left alone, except Kuickpay stays fully on.
+ */
+export async function backfillFeePagePermissions(pool: ConnectionPool): Promise<void> {
+  const roles = await pool.request().query(`SELECT id, name FROM AppRoles`);
+  for (const role of roles.recordset as Array<{ id: string; name: string }>) {
+    if (isSuperAdminRole(role.name)) continue;
+    const feesRow = await pool.request()
+      .input("roleId", role.id)
+      .input("moduleKey", "fees")
+      .query(`
+        SELECT canView, canCreate
+        FROM AppRolePermissions
+        WHERE roleId = @roleId AND moduleKey = @moduleKey
+      `);
+    const fees = feesRow.recordset[0] as { canView?: unknown; canCreate?: unknown } | undefined;
+    const hasFeesRow = Boolean(fees);
+    const canView = Boolean(fees?.canView);
+    const canCreate = Boolean(fees?.canCreate);
+    const kuickpay = isKuickpayRole(role.name);
+    const legacyCollector = isNameBasedFeeCollector(role.name);
+
+    for (const feature of FEE_PAGE_FEATURES) {
+      const existing = await pool.request()
+        .input("roleId", role.id)
+        .input("moduleKey", feature.key)
+        .query(`SELECT id FROM AppRolePermissions WHERE roleId = @roleId AND moduleKey = @moduleKey`);
+
+      const on = kuickpay
+        ? true
+        : hasFeesRow
+          ? (feature.inherits === "create" ? canCreate : canView)
+          : legacyCollector;
+
+      if (existing.recordset.length > 0) {
+        if (!kuickpay) continue;
+        await pool.request()
+          .input("roleId", role.id)
+          .input("moduleKey", feature.key)
+          .query(`
+            UPDATE AppRolePermissions
+            SET canView = 1, canCreate = 1, canUpdate = 1, canDelete = 1
+            WHERE roleId = @roleId AND moduleKey = @moduleKey
+          `);
+        invalidatePermissionCache(role.name);
+        continue;
+      }
+
+      await pool.request()
+        .input("id", crypto.randomUUID())
+        .input("roleId", role.id)
+        .input("moduleKey", feature.key)
+        .input("flag", on ? 1 : 0)
+        .query(`
+          INSERT INTO AppRolePermissions (id, roleId, moduleKey, canView, canCreate, canUpdate, canDelete)
+          VALUES (@id, @roleId, @moduleKey, @flag, @flag, @flag, @flag)
+        `);
+      invalidatePermissionCache(role.name);
+    }
+  }
+}
+
 export async function seedMissingModulePermissions(pool: ConnectionPool): Promise<void> {
   for (const [roleName, permissions] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
     const existing = await pool.request()
@@ -493,6 +617,28 @@ export async function seedMissingModulePermissions(pool: ConnectionPool): Promis
         `);
       invalidatePermissionCache(roleName);
     }
+  }
+}
+
+/** Give internal chat to roles that do not have a saved row yet. Existing choices stay as they are. */
+export async function backfillChatPermissions(pool: ConnectionPool): Promise<void> {
+  const roles = await pool.request().query(`SELECT id, name FROM AppRoles`);
+  for (const role of roles.recordset as Array<{ id: string; name: string }>) {
+    if (isSuperAdminRole(role.name)) continue;
+    const existing = await pool.request()
+      .input("roleId", role.id)
+      .input("moduleKey", "chat")
+      .query("SELECT id FROM AppRolePermissions WHERE roleId = @roleId AND moduleKey = @moduleKey");
+    if (existing.recordset.length > 0) continue;
+    await pool.request()
+      .input("id", crypto.randomUUID())
+      .input("roleId", role.id)
+      .input("moduleKey", "chat")
+      .query(`
+        INSERT INTO AppRolePermissions (id, roleId, moduleKey, canView, canCreate, canUpdate, canDelete)
+        VALUES (@id, @roleId, @moduleKey, 1, 1, 0, 0)
+      `);
+    invalidatePermissionCache(role.name);
   }
 }
 

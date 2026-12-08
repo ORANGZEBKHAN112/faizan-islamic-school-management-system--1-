@@ -33,8 +33,23 @@ function defaultValidityDate(year: number, month: number): string {
 }
 
 const scopeUser = getStoredUser();
-const CLIENT_BULK_PDF_LIMIT = 50;
 const VOUCHERS_PAGE_SIZE = 50;
+const BULK_PDF_PAGE_SIZE = 200;
+
+function voucherClassSort(a: Fee, b: Fee) {
+  const classCmp = String(a.className || '').localeCompare(String(b.className || ''), undefined, { numeric: true });
+  if (classCmp) return classCmp;
+  return String(a.rollNumber || '').localeCompare(String(b.rollNumber || ''), undefined, { numeric: true });
+}
+
+function fileSlug(value: string) {
+  return value.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'All';
+}
+
+function classOptionLabel(row: Class, campusName?: string) {
+  const section = row.sectionName ? ` ${row.sectionName}` : '';
+  return campusName ? `${row.className}${section} — ${campusName}` : `${row.className}${section}`;
+}
 
 const BULK_KIND_GROUPS = [
   {
@@ -71,7 +86,14 @@ function splitBulkKinds(kinds: string[]) {
 export default function FeeManagement() {
   const { t } = useI18n();
   const confirm = useConfirm();
-  const { canCreate } = usePermissions();
+  const { can } = usePermissions();
+  const allowHistory = can('fees-history');
+  const allowRuns = can('fees-runs');
+  const allowBulk = can('fees-bulk');
+  const allowSingle = can('fees-single');
+  const allowCustom = can('fees-custom');
+  const allowLedger = can('fees-ledger');
+  const allowDownload = can('fees-download');
   const [searchParams, setSearchParams] = useSearchParams();
   const urlCampusId = searchParams.get('campusId');
   const urlStudentId = searchParams.get('studentId') || '';
@@ -146,11 +168,12 @@ export default function FeeManagement() {
   const [activeTab, setActiveTab] = useState<'vouchers' | 'generate' | 'runs' | 'single' | 'custom' | 'ledger'>('vouchers');
   const [generationRuns, setGenerationRuns] = useState<FeeGenerationRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
-  const [exportJobId, setExportJobId] = useState<string | null>(null);
   const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
   const [bulkDownloading, setBulkDownloading] = useState(false);
   const [bulkMonth, setBulkMonth] = useState(new Date().getMonth() + 1);
   const [bulkYear, setBulkYear] = useState(new Date().getFullYear());
+  const [bulkCampusId, setBulkCampusId] = useState('all');
+  const [bulkClassId, setBulkClassId] = useState('all');
   const [bulkKinds, setBulkKinds] = useState<string[]>([]);
   const [bulkKindsOpen, setBulkKindsOpen] = useState(false);
   const [generationJobId, setGenerationJobId] = useState<string | null>(null);
@@ -231,6 +254,20 @@ export default function FeeManagement() {
 
   const getVoucherRemaining = (voucher: Fee) =>
     voucher.balanceAmount ?? Math.max(0, getVoucherGrossPayable(voucher) - (voucher.paidAmount || 0));
+
+  useEffect(() => {
+    const allowed: Record<typeof activeTab, boolean> = {
+      vouchers: allowHistory,
+      runs: allowRuns,
+      generate: allowBulk,
+      single: allowSingle,
+      custom: allowCustom,
+      ledger: allowLedger,
+    };
+    if (allowed[activeTab]) return;
+    const next = (['vouchers', 'runs', 'generate', 'single', 'custom', 'ledger'] as const).find((id) => allowed[id]);
+    if (next) setActiveTab(next);
+  }, [activeTab, allowHistory, allowRuns, allowBulk, allowSingle, allowCustom, allowLedger]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -361,37 +398,6 @@ export default function FeeManagement() {
     }, 2000);
     return () => clearInterval(poll);
   }, [generationJobId, refreshVouchers]);
-
-  useEffect(() => {
-    if (!exportJobId) return;
-    const poll = setInterval(async () => {
-      try {
-        const job = await dataService.fetchFeeExportJob(exportJobId);
-        if (job.status === 'completed' && job.filePath) {
-          setExportJobId(null);
-          toast.success('Export ready — downloading…');
-          const token = localStorage.getItem('token');
-          const resp = await fetch(dataService.getFeeExportDownloadUrl(exportJobId), {
-            headers: token ? { Authorization: `Bearer ${token.trim().replace(/^Bearer\s+/i, '')}` } : {},
-          });
-          if (!resp.ok) throw new Error('Download failed');
-          const blob = await resp.blob();
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = `vouchers_export_${exportJobId}.zip`;
-          link.click();
-          URL.revokeObjectURL(url);
-        } else if (job.status === 'failed') {
-          setExportJobId(null);
-          toast.error(job.errorMessage || 'Export failed');
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    }, 2000);
-    return () => clearInterval(poll);
-  }, [exportJobId]);
 
   useEffect(() => {
     if (activeTab !== 'runs') return;
@@ -734,6 +740,8 @@ export default function FeeManagement() {
   const openBulkDownload = () => {
     setBulkMonth(filterMonth || new Date().getMonth() + 1);
     setBulkYear(filterYear || new Date().getFullYear());
+    setBulkCampusId(selectedCampus || 'all');
+    setBulkClassId('all');
     setBulkKindsOpen(false);
     setBulkDownloadOpen(true);
   };
@@ -749,39 +757,60 @@ export default function FeeManagement() {
     setBulkDownloading(true);
     const monthLabel = new Date(year, month - 1).toLocaleString('default', { month: 'long' });
     try {
-      const params: Record<string, unknown> = {
-        page: 1,
-        limit: CLIENT_BULK_PDF_LIMIT,
-        month,
-        year,
-      };
+      const params: Record<string, unknown> = { month, year };
       const { statuses, feeTypes } = splitBulkKinds(bulkKinds);
-      if (selectedCampus !== 'all') params.campusId = selectedCampus;
+      if (bulkCampusId !== 'all') params.campusId = bulkCampusId;
+      if (bulkClassId !== 'all') params.classId = bulkClassId;
       if (statuses.length) params.statuses = statuses.join(',');
       else if (selectedStatus !== 'all') params.status = selectedStatus;
       if (feeTypes.length) params.feeTypes = feeTypes.join(',');
       if (urlStudentId) params.studentId = urlStudentId;
       if (debouncedSearchTerm.trim()) params.search = debouncedSearchTerm.trim();
 
-      const result = await dataService.getPaginated('fees', params);
-      const list = (result.data || []) as Fee[];
-      if (!result.total || list.length === 0) {
-        toast.error(`No vouchers for ${monthLabel} ${year}.`);
+      const toastId = toast.loading('Loading vouchers…');
+      const list: Fee[] = [];
+      let total = 0;
+      let charge = kuickpayCustomerCharge;
+      let page = 1;
+      while (page <= 500) {
+        const result = await dataService.getPaginated('fees', { ...params, page, limit: BULK_PDF_PAGE_SIZE });
+        if (page === 1) {
+          total = result.total;
+          if (result.kuickpayCustomerCharge != null) charge = result.kuickpayCustomerCharge;
+        }
+        const batch = (result.data || []) as Fee[];
+        if (!batch.length) break;
+        list.push(...batch);
+        toast.loading(`Loading vouchers ${Math.min(list.length, total || list.length)} of ${total || list.length}…`, { id: toastId });
+        if (total && list.length >= total) break;
+        page += 1;
+      }
+
+      if (!list.length) {
+        toast.error(`No vouchers for ${monthLabel} ${year}.`, { id: toastId });
         return;
       }
 
-      if (result.total <= CLIENT_BULK_PDF_LIMIT) {
-        const ordered = [...list].sort((a, b) => {
-          const aMonthly = (a.feeType || 'Monthly') === 'Monthly' ? 0 : 1;
-          const bMonthly = (b.feeType || 'Monthly') === 'Monthly' ? 0 : 1;
-          return aMonthly - bMonthly;
-        });
+      const campusName = bulkCampusId === 'all' ? '' : (campuses.find((campus) => campus.id === bulkCampusId)?.campusName || '');
+      const classRow = bulkClassId === 'all' ? undefined : classes.find((row) => row.id === bulkClassId);
+      const className = classRow ? `${classRow.className}${classRow.sectionName ? `-${classRow.sectionName}` : ''}` : '';
+      const scope = [campusName, className].filter(Boolean).map(fileSlug).join('_');
+      const scopeSuffix = scope ? `_${scope}` : '';
+      const monthly = list.filter((voucher) => (voucher.feeType || 'Monthly') === 'Monthly').sort(voucherClassSort);
+      const other = list.filter((voucher) => (voucher.feeType || 'Monthly') !== 'Monthly').sort(voucherClassSort);
+      const files = [
+        monthly.length ? { rows: monthly, name: `Bulk_Vouchers_Monthly_${monthLabel}_${year}${scopeSuffix}.pdf` } : null,
+        other.length ? { rows: other, name: `Bulk_Vouchers_Other_${monthLabel}_${year}${scopeSuffix}.pdf` } : null,
+      ].filter((file): file is { rows: Fee[]; name: string } => Boolean(file));
+      if (files.length === 1 && monthly.length + other.length === list.length) {
+        files[0].name = `Bulk_Vouchers_${monthLabel}_${year}${scopeSuffix}.pdf`;
+      }
+
+      const assets = await loadFeeVoucherPdfAssets();
+      for (const file of files) {
         const doc = new jsPDF('p', 'mm', 'a4');
-        const toastId = toast.loading(`Generating ${ordered.length} vouchers…`);
-        const assets = await loadFeeVoucherPdfAssets();
-        const charge = result.kuickpayCustomerCharge ?? kuickpayCustomerCharge;
-        for (let index = 0; index < ordered.length; index++) {
-          const voucher = ordered[index];
+        for (let index = 0; index < file.rows.length; index++) {
+          const voucher = file.rows[index];
           if (index > 0) doc.addPage();
           const campus = campuses.find((c) => c.id === voucher.campusId);
           drawFeeVoucherPage(doc, voucher, {
@@ -789,28 +818,18 @@ export default function FeeManagement() {
             campusName: campus?.campusName || voucher.campusName,
             kuickpayCustomerCharge: charge,
           });
+          if (index % 15 === 0) {
+            toast.loading(`Writing ${file.name} (${index + 1} of ${file.rows.length})…`, { id: toastId });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
         }
-        doc.save(`Bulk_Vouchers_${monthLabel}_${year}.pdf`);
-        toast.success('Bulk download complete!', { id: toastId });
-        setBulkDownloadOpen(false);
-        return;
+        doc.save(file.name);
       }
-
-      const exportResult = await dataService.startFeeExport({
-        campusId: selectedCampus !== 'all' ? selectedCampus : undefined,
-        year,
-        month,
-        statuses: statuses.join(','),
-        feeTypes: feeTypes.join(','),
-        status: statuses.length ? undefined : selectedStatus,
-        search: debouncedSearchTerm.trim() || undefined,
-      });
-      setExportJobId(exportResult.jobId);
-      toast.success(`Export queued for ${result.total.toLocaleString()} vouchers of ${monthLabel} ${year}. Monthly fee and other collection are separate files.`);
+      toast.success(`PDF downloaded for ${list.length} voucher${list.length === 1 ? '' : 's'}.`, { id: toastId });
       setBulkDownloadOpen(false);
     } catch (err) {
       console.error(err);
-      toast.error('Failed to start export');
+      toast.error('Failed to download the voucher PDF');
     } finally {
       setBulkDownloading(false);
     }
@@ -925,7 +944,7 @@ export default function FeeManagement() {
               accept=".xlsx"
               className="hidden"
             />
-            <PermissionGate module="fees" action="create">
+            <PermissionGate module="fees-import" action="view">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
@@ -937,7 +956,7 @@ export default function FeeManagement() {
                 {isImportingFees ? 'Importing…' : 'Import fees Excel'}
               </motion.button>
             </PermissionGate>
-            <PermissionGate module="fees" action="create">
+            <PermissionGate module="fees-extra" action="view">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
@@ -948,6 +967,7 @@ export default function FeeManagement() {
                 Extra charge
               </motion.button>
             </PermissionGate>
+            {allowDownload && (
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
@@ -957,6 +977,7 @@ export default function FeeManagement() {
               <Download className="w-4 h-4" />
               Bulk download
             </motion.button>
+            )}
           </>
         }
       />
@@ -1070,6 +1091,7 @@ export default function FeeManagement() {
 
       {/* Main Tabs */}
       <div className="segmented">
+        {allowHistory && (
         <button
           onClick={() => setActiveTab('vouchers')}
           className={`segmented-item ${
@@ -1083,6 +1105,8 @@ export default function FeeManagement() {
             Voucher History
           </div>
         </button>
+        )}
+        {allowRuns && (
         <button
           onClick={() => setActiveTab('runs')}
           className={`segmented-item ${
@@ -1096,7 +1120,8 @@ export default function FeeManagement() {
             Run Logs
           </div>
         </button>
-        {canCreate('fees') && (
+        )}
+        {allowBulk && (
         <button
           onClick={() => setActiveTab('generate')}
           className={`segmented-item ${
@@ -1111,7 +1136,7 @@ export default function FeeManagement() {
           </div>
         </button>
         )}
-        {canCreate('fees') && (
+        {allowSingle && (
         <button
           onClick={() => setActiveTab('single')}
           className={`segmented-item ${
@@ -1123,7 +1148,7 @@ export default function FeeManagement() {
           Single
         </button>
         )}
-        {canCreate('fees') && (
+        {allowCustom && (
         <button
           onClick={() => setActiveTab('custom')}
           className={`segmented-item ${
@@ -1135,6 +1160,7 @@ export default function FeeManagement() {
           Customize
         </button>
         )}
+        {allowLedger && (
         <button
           onClick={() => setActiveTab('ledger')}
           className={`segmented-item ${
@@ -1145,19 +1171,26 @@ export default function FeeManagement() {
         >
           Fee Ledger
         </button>
+        )}
       </div>
 
-      {(activeTab === 'single' || activeTab === 'custom' || activeTab === 'ledger') && (
+      {!allowHistory && !allowRuns && !allowBulk && !allowSingle && !allowCustom && !allowLedger && (
+        <div className="vibrant-card p-10 text-center text-sm text-slate-500">
+          No fee-page tools are turned on for this role.
+        </div>
+      )}
+
+      {((activeTab === 'single' && allowSingle) || (activeTab === 'custom' && allowCustom) || (activeTab === 'ledger' && allowLedger)) && (
         <SingleVoucherPanel
           mode={activeTab === 'single' ? 'single' : activeTab === 'custom' ? 'custom' : 'ledger'}
           onCreated={() => {
             refreshVouchers();
-            setActiveTab('vouchers');
+            if (allowHistory) setActiveTab('vouchers');
           }}
         />
       )}
 
-      {activeTab === 'generate' && (
+      {activeTab === 'generate' && allowBulk && (
         <motion.div 
           id="bulk-generation"
           initial={{ opacity: 0 }}
@@ -1358,12 +1391,14 @@ export default function FeeManagement() {
                       </div>
                     </div>
                   )}
+                  {allowHistory && (
                   <button 
                     onClick={() => setActiveTab('vouchers')}
                     className="text-[10px] font-black text-primary uppercase tracking-widest hover:underline"
                   >
                     View generated vouchers →
                   </button>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-col items-center text-center space-y-4">
@@ -1381,7 +1416,7 @@ export default function FeeManagement() {
         </motion.div>
       )}
 
-      {activeTab === 'runs' && (
+      {activeTab === 'runs' && allowRuns && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -1392,12 +1427,14 @@ export default function FeeManagement() {
               <h4 className="text-sm font-black uppercase tracking-widest text-slate-700 dark:text-slate-200">Fee Generation Runs</h4>
               <p className="text-[10px] font-medium uppercase tracking-widest text-slate-500 mt-1">Recent billing runs and skip diagnostics</p>
             </div>
+            {allowBulk && (
             <button
               onClick={() => setActiveTab('generate')}
               className="text-[10px] font-black uppercase tracking-widest text-primary hover:underline"
             >
               New Run →
             </button>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-start border-collapse">
@@ -1442,7 +1479,7 @@ export default function FeeManagement() {
         </motion.div>
       )}
 
-      {activeTab === 'vouchers' && (
+      {activeTab === 'vouchers' && allowHistory && (
         <motion.div 
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -2108,7 +2145,7 @@ export default function FeeManagement() {
               <div className="flex items-center justify-between mb-6">
                 <div>
                   <h3 className="text-xl font-black uppercase tracking-tight">Bulk download</h3>
-                  <p className="text-sm text-slate-500 mt-1">Which month’s vouchers should be downloaded?</p>
+                  <p className="text-sm text-slate-500 mt-1">Download voucher PDFs for a campus and class.</p>
                 </div>
                 <button type="button" onClick={() => setBulkDownloadOpen(false)} className="text-slate-400 hover:text-slate-600"><XCircle className="w-7 h-7" /></button>
               </div>
@@ -2132,6 +2169,50 @@ export default function FeeManagement() {
                     onChange={(year) => setBulkYear(parseInt(year, 10))}
                     searchPlaceholder="Search year…"
                     options={[2023, 2024, 2025, 2026, 2027].map((y) => ({ value: String(y), label: String(y) }))}
+                  />
+                </div>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Campus</label>
+                  {(!scopeUser || canPickCampus(scopeUser)) ? (
+                    <SearchableSelect
+                      value={bulkCampusId}
+                      onChange={(campusId) => {
+                        setBulkCampusId(campusId);
+                        setBulkClassId('all');
+                      }}
+                      placeholder="All Campuses"
+                      searchPlaceholder="Search campuses…"
+                      options={[
+                        { value: 'all', label: 'All Campuses' },
+                        ...(scopeUser ? campusesForUser(scopeUser, campuses) : campuses).map((campus) => ({ value: campus.id, label: campus.campusName })),
+                      ]}
+                    />
+                  ) : (
+                    <div className="vibrant-input flex items-center text-sm font-bold text-slate-600 dark:text-slate-300">
+                      {campuses.find((campus) => campus.id === bulkCampusId)?.campusName || 'Your campus'}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Class</label>
+                  <SearchableSelect
+                    value={bulkClassId}
+                    onChange={setBulkClassId}
+                    placeholder="All Classes"
+                    searchPlaceholder="Search classes…"
+                    options={[
+                      { value: 'all', label: 'All Classes' },
+                      ...classes
+                        .filter((row) => bulkCampusId === 'all' || row.campusId === bulkCampusId)
+                        .slice()
+                        .sort((a, b) => classOptionLabel(a).localeCompare(classOptionLabel(b), undefined, { numeric: true }))
+                        .map((row) => ({
+                          value: row.id,
+                          label: classOptionLabel(row, bulkCampusId === 'all' ? campuses.find((campus) => campus.id === row.campusId)?.campusName : undefined),
+                        })),
+                    ]}
                   />
                 </div>
               </div>
@@ -2164,7 +2245,7 @@ export default function FeeManagement() {
                   </div>
                 )}
               </div>
-              <p className="mt-3 text-xs text-slate-500">Leave this empty for every voucher. Paid and Unpaid narrow the payment. Monthly and Admission narrow the fee type. Monthly fee and other collection download in separate files.</p>
+              <p className="mt-3 text-xs text-slate-500">Pick a campus, a class, or both. Leave them on All to include every voucher for the month. The file is a PDF. Monthly fee and other collection are separate PDF files.</p>
               <div className="flex gap-3 pt-6">
                 <button type="button" onClick={() => setBulkDownloadOpen(false)} className="vibrant-btn-secondary flex-1" disabled={bulkDownloading}>Cancel</button>
                 <button type="button" onClick={downloadAllVouchers} disabled={bulkDownloading} className="flex-1 vibrant-btn-primary py-3 text-[10px] font-black uppercase disabled:opacity-50">

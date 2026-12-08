@@ -48,6 +48,7 @@ import Documents from './pages/Documents';
 import ExamAttendance from './pages/ExamAttendance';
 import PublicAdmissionApply from './pages/PublicAdmissionApply';
 import PublicAdmissionTrack from './pages/PublicAdmissionTrack';
+import Chat from './pages/Chat';
 import NoAccessPage from './pages/NoAccessPage';
 import Layout from './components/Layout';
 import { ConfirmProvider } from './context/ConfirmContext';
@@ -201,6 +202,7 @@ function AppShell({
               )}
               {canAccess(user, 'quickpay') && <Route path="quickpay" element={<QuickPaySetup />} />}
               {canAccess(user, 'attendance') && <Route path="attendance" element={<AttendancePage />} />}
+              {canAccess(user, 'chat') && <Route path="chat" element={<Chat />} />}
             </Route>
 
             <Route path="*" element={<Navigate to="/" />} />
