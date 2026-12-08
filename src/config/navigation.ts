@@ -9,6 +9,7 @@ import {
   Banknote,
   Settings,
   BarChart3,
+  Landmark,
   Calendar,
   Package,
   UserCog,
@@ -105,6 +106,13 @@ export const NAV_MODULES: NavModuleDef[] = [
       { nameKey: 'nav.fees', path: '/fees', icon: CreditCard, roles: ['Super Admin', 'Admin', 'Principal', 'Accountant', 'Kuickpay Admin'], moduleKey: 'fees' },
       { nameKey: 'nav.expenses', path: '/expenses', icon: TrendingDown, roles: ['Super Admin', 'Admin', 'Principal', 'Accountant'], moduleKey: 'expenses' },
       { nameKey: 'nav.reports', path: '/reports', icon: BarChart3, roles: ['Super Admin', 'Admin', 'Principal', 'Accountant', 'Kuickpay Admin'], moduleKey: 'reports' },
+    ],
+  },
+  {
+    id: 'finance-desk',
+    labelKey: 'nav.modules.financeDesk',
+    items: [
+      { nameKey: 'nav.financeDesk', path: '/finance-desk', icon: Landmark, roles: ['Super Admin', 'Admin', 'Principal', 'Accountant', 'Kuickpay Admin'], moduleKey: 'finance-desk' },
     ],
   },
   {

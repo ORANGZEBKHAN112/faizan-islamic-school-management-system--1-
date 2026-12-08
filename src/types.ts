@@ -213,6 +213,119 @@ export interface DailyCollectionReport {
   lines: DailyCollectionLine[];
 }
 
+/** One calendar month on the finance desk. Recovered follows the voucher month; cash follows the day money arrived. */
+export interface FinanceDeskMonthCell {
+  month: number;
+  billed: number;
+  collected: number;
+  outstanding: number;
+  vouchers: number;
+  students: number;
+  cashIn: number;
+  reversals: number;
+  expenses: number;
+  discount: number;
+  fine: number;
+}
+
+export interface FinanceDeskCampusRow {
+  campusId: string;
+  campusName: string;
+  months: FinanceDeskMonthCell[];
+  billed: number;
+  collected: number;
+  outstanding: number;
+  cashIn: number;
+  reversals: number;
+  expenses: number;
+  netCash: number;
+  collectionRate: number;
+  defaulters: number;
+}
+
+export interface FinanceDeskHead {
+  head: string;
+  amount: number;
+}
+
+export interface FinanceDeskFeeTypeRow {
+  feeType: string;
+  billed: number;
+  collected: number;
+  outstanding: number;
+  vouchers: number;
+}
+
+export interface FinanceDeskMethodRow {
+  method: string;
+  amount: number;
+  vouchers: number;
+}
+
+export interface FinanceDeskClassRow {
+  campusName: string;
+  className: string;
+  sectionName?: string | null;
+  students: number;
+  billed: number;
+  collected: number;
+  outstanding: number;
+}
+
+export interface FinanceDeskExpenseRow {
+  campusName: string;
+  category: string;
+  amount: number;
+}
+
+/** Open voucher balances grouped by how late they are, as of today. */
+export interface FinanceAgingCampus {
+  campusId: string;
+  campusName: string;
+  current: number;
+  days1to30: number;
+  days31to60: number;
+  days61to90: number;
+  days90plus: number;
+  total: number;
+}
+
+export interface FinanceDeskReport {
+  year: number;
+  month: number | null;
+  cashSource: 'audit' | 'none';
+  summary: {
+    billed: number;
+    collected: number;
+    outstanding: number;
+    cashIn: number;
+    reversals: number;
+    netCashIn: number;
+    gatewayCharges: number;
+    expenses: number;
+    netAfterExpenses: number;
+    collectionRate: number;
+    vouchers: number;
+    students: number;
+    defaulters: number;
+    discount: number;
+    fine: number;
+  };
+  untimed: {
+    billed: number;
+    collected: number;
+    outstanding: number;
+    vouchers: number;
+  };
+  campuses: FinanceDeskCampusRow[];
+  heads: FinanceDeskHead[];
+  feeTypes: FinanceDeskFeeTypeRow[];
+  methods: FinanceDeskMethodRow[];
+  classes: FinanceDeskClassRow[];
+  expenses: FinanceDeskExpenseRow[];
+  aging: FinanceAgingCampus[];
+}
+
 export interface QuickPayConfig {
   id: string;
   merchantId: string;

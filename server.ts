@@ -9967,6 +9967,563 @@ async function startServer() {
     }
   });
 
+  // Read-only finance desk. Does not write vouchers, payments, expenses, or balances.
+  app.get("/api/finance-desk", async (req, res) => {
+    try {
+      if (!pool || !pool.connected) await connectToDb();
+      if (!pool) return res.status(503).json({ message: "Database connection not available" });
+
+      const authUser = await loadAuthUser(req);
+      if (!authUser) return res.status(401).json({ message: "Unauthorized" });
+      if (!isSuperAdminRole(authUser.role)) {
+        const perms = await getRolePermissions(authUser.role);
+        if (!hasPermission(perms, "finance-desk", "view", authUser.role)) {
+          return res.status(403).json({ message: "Forbidden — insufficient permissions" });
+        }
+      }
+
+      const year = parseInt(String(req.query.year || new Date().getFullYear()), 10);
+      if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+        return res.status(400).json({ message: "year is invalid" });
+      }
+      const monthRaw = String(req.query.month || "").trim();
+      const month = monthRaw && monthRaw !== "all" ? parseInt(monthRaw, 10) : 0;
+      if (monthRaw && monthRaw !== "all" && (!Number.isInteger(month) || month < 1 || month > 12)) {
+        return res.status(400).json({ message: "month is invalid" });
+      }
+
+      const emptyReport = {
+        year,
+        month: month || null,
+        cashSource: "none" as const,
+        summary: {
+          billed: 0, collected: 0, outstanding: 0, cashIn: 0, reversals: 0, netCashIn: 0,
+          gatewayCharges: 0, expenses: 0, netAfterExpenses: 0, collectionRate: 0,
+          vouchers: 0, students: 0, defaulters: 0, discount: 0, fine: 0,
+        },
+        untimed: { billed: 0, collected: 0, outstanding: 0, vouchers: 0 },
+        campuses: [],
+        heads: [],
+        feeTypes: [],
+        methods: [],
+        classes: [],
+        expenses: [],
+        aging: [],
+      };
+
+      const { filter: campusFilter, denied } = resolveCampusFilter(authUser, req.query.campusId);
+      if (denied) return res.json(emptyReport);
+
+      const demandSql = "ISNULL(f.amount, 0) + ISNULL(f.arrears, 0) + ISNULL(f.fine_amount, 0) - ISNULL(f.discount_amount, 0)";
+      const monthSql = month ? " AND f.month = @month" : "";
+
+      const feeRequest = pool.request().input("year", year);
+      const feeCampus = campusMatchOrAll(feeRequest, campusFilter, "s.campus_id", "feeCampus");
+      const feeRows = await feeRequest.query(`
+        SELECT
+          ISNULL(s.campus_id, '') AS campusId,
+          ISNULL(c.campus_name, 'Unassigned') AS campusName,
+          f.month AS month,
+          ISNULL(SUM(${demandSql}), 0) AS billed,
+          ISNULL(SUM(ISNULL(f.paid_amount, 0)), 0) AS collected,
+          ISNULL(SUM(CASE WHEN ISNULL(f.balance_amount, 0) > 0 THEN f.balance_amount ELSE 0 END), 0) AS outstanding,
+          COUNT(*) AS vouchers,
+          COUNT(DISTINCT f.student_id) AS students,
+          ISNULL(SUM(ISNULL(f.discount_amount, 0)), 0) AS discount,
+          ISNULL(SUM(ISNULL(f.fine_amount, 0)), 0) AS fine
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        LEFT JOIN Campuses c ON c.id = s.campus_id
+        WHERE f.year = @year
+          AND ISNULL(f.status, '') <> 'Cancelled'
+          AND ${feeCampus}
+        GROUP BY s.campus_id, c.campus_name, f.month
+      `);
+
+      const campusRequest = pool.request();
+      const campusListSql = campusMatchOrAll(campusRequest, campusFilter, "id", "listCampus");
+      const campusRows = await campusRequest.query(`
+        SELECT id AS campusId, campus_name AS campusName
+        FROM Campuses
+        WHERE ${campusListSql}
+      `);
+
+      const defaulterRequest = pool.request().input("year", year);
+      const defaulterCampus = campusMatchOrAll(defaulterRequest, campusFilter, "s.campus_id", "defCampus");
+      const defaulterRows = await defaulterRequest.query(`
+        SELECT ISNULL(s.campus_id, '') AS campusId, COUNT(DISTINCT f.student_id) AS defaulters
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        WHERE f.year = @year
+          AND ISNULL(f.status, '') <> 'Cancelled'
+          AND ISNULL(f.balance_amount, 0) > 0
+          AND ${defaulterCampus}
+        GROUP BY s.campus_id
+      `);
+
+      const periodDefaulterRequest = pool.request().input("year", year);
+      if (month) periodDefaulterRequest.input("month", month);
+      const periodDefaulterCampus = campusMatchOrAll(periodDefaulterRequest, campusFilter, "s.campus_id", "perDefCampus");
+      const periodDefaulters = await periodDefaulterRequest.query(`
+        SELECT
+          COUNT(DISTINCT f.student_id) AS students,
+          COUNT(DISTINCT CASE WHEN ISNULL(f.balance_amount, 0) > 0 THEN f.student_id END) AS defaulters
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        WHERE f.year = @year
+          ${monthSql}
+          AND ISNULL(f.status, '') <> 'Cancelled'
+          AND ${periodDefaulterCampus}
+      `);
+
+      const headRequest = pool.request().input("year", year);
+      if (month) headRequest.input("month", month);
+      const headCampus = campusMatchOrAll(headRequest, campusFilter, "s.campus_id", "headCampus");
+      const headRow = await headRequest.query(`
+        SELECT
+          ISNULL(SUM(ISNULL(f.tuition_fee, 0)), 0) AS tuition,
+          ISNULL(SUM(ISNULL(f.admission_fee, 0)), 0) AS admission,
+          ISNULL(SUM(ISNULL(f.security_fee, 0)), 0) AS security,
+          ISNULL(SUM(ISNULL(f.registration_fee, 0)), 0) AS registration,
+          ISNULL(SUM(ISNULL(f.exam_fee, 0)), 0) AS exam,
+          ISNULL(SUM(ISNULL(f.transport_fee, 0)), 0) AS transport,
+          ISNULL(SUM(ISNULL(f.misc_fee, 0)), 0) AS misc,
+          ISNULL(SUM(ISNULL(f.summer_camp_fee, 0)), 0) AS summerCamp,
+          ISNULL(SUM(ISNULL(f.id_card_fee, 0)), 0) AS idCard,
+          ISNULL(SUM(ISNULL(f.trip_fee, 0)), 0) AS trip,
+          ISNULL(SUM(ISNULL(f.arrears, 0)), 0) AS arrears
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        WHERE f.year = @year
+          ${monthSql}
+          AND ISNULL(f.status, '') <> 'Cancelled'
+          AND ${headCampus}
+      `);
+
+      const typeRequest = pool.request().input("year", year);
+      if (month) typeRequest.input("month", month);
+      const typeCampus = campusMatchOrAll(typeRequest, campusFilter, "s.campus_id", "typeCampus");
+      const typeRows = await typeRequest.query(`
+        SELECT
+          ISNULL(NULLIF(LTRIM(RTRIM(f.fee_type)), ''), 'Monthly') AS feeType,
+          ISNULL(SUM(${demandSql}), 0) AS billed,
+          ISNULL(SUM(ISNULL(f.paid_amount, 0)), 0) AS collected,
+          ISNULL(SUM(CASE WHEN ISNULL(f.balance_amount, 0) > 0 THEN f.balance_amount ELSE 0 END), 0) AS outstanding,
+          COUNT(*) AS vouchers
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        WHERE f.year = @year
+          ${monthSql}
+          AND ISNULL(f.status, '') <> 'Cancelled'
+          AND ${typeCampus}
+        GROUP BY ISNULL(NULLIF(LTRIM(RTRIM(f.fee_type)), ''), 'Monthly')
+        ORDER BY billed DESC
+      `);
+
+      const classRequest = pool.request().input("year", year);
+      if (month) classRequest.input("month", month);
+      const classCampus = campusMatchOrAll(classRequest, campusFilter, "s.campus_id", "classCampus");
+      const classRows = await classRequest.query(`
+        SELECT
+          ISNULL(c.campus_name, 'Unassigned') AS campusName,
+          ISNULL(cl.class_name, 'Unassigned') AS className,
+          cl.section_name AS sectionName,
+          COUNT(DISTINCT f.student_id) AS students,
+          ISNULL(SUM(${demandSql}), 0) AS billed,
+          ISNULL(SUM(ISNULL(f.paid_amount, 0)), 0) AS collected,
+          ISNULL(SUM(CASE WHEN ISNULL(f.balance_amount, 0) > 0 THEN f.balance_amount ELSE 0 END), 0) AS outstanding
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        LEFT JOIN Campuses c ON c.id = s.campus_id
+        LEFT JOIN Classes cl ON cl.id = s.class_id
+        WHERE f.year = @year
+          ${monthSql}
+          AND ISNULL(f.status, '') <> 'Cancelled'
+          AND ${classCampus}
+        GROUP BY c.campus_name, cl.class_name, cl.section_name
+        ORDER BY c.campus_name, cl.class_name, cl.section_name
+      `);
+
+      const methodRequest = pool.request().input("year", year);
+      if (month) methodRequest.input("month", month);
+      const methodCampus = campusMatchOrAll(methodRequest, campusFilter, "s.campus_id", "methodCampus");
+      const methodRows = await methodRequest.query(`
+        SELECT
+          ISNULL(NULLIF(LTRIM(RTRIM(f.payment_method)), ''), 'Not recorded') AS method,
+          ISNULL(SUM(ISNULL(f.paid_amount, 0)), 0) AS amount,
+          COUNT(*) AS vouchers
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        WHERE f.year = @year
+          ${monthSql}
+          AND ISNULL(f.status, '') <> 'Cancelled'
+          AND ISNULL(f.paid_amount, 0) > 0
+          AND ${methodCampus}
+        GROUP BY ISNULL(NULLIF(LTRIM(RTRIM(f.payment_method)), ''), 'Not recorded')
+        ORDER BY amount DESC
+      `);
+
+      const expenseMonthRequest = pool.request().input("year", year);
+      const expenseMonthCampus = campusMatchOrAll(expenseMonthRequest, campusFilter, "e.campus_id", "expMonthCampus");
+      const expenseMonthRows = await expenseMonthRequest.query(`
+        SELECT
+          ISNULL(e.campus_id, '') AS campusId,
+          ISNULL(c.campus_name, 'Unassigned') AS campusName,
+          MONTH(e.date) AS month,
+          ISNULL(SUM(e.amount), 0) AS amount
+        FROM Expenses e
+        LEFT JOIN Campuses c ON c.id = e.campus_id
+        WHERE YEAR(e.date) = @year
+          AND ${expenseMonthCampus}
+        GROUP BY e.campus_id, c.campus_name, MONTH(e.date)
+      `);
+
+      const expenseCatRequest = pool.request().input("year", year);
+      if (month) expenseCatRequest.input("month", month);
+      const expenseCatCampus = campusMatchOrAll(expenseCatRequest, campusFilter, "e.campus_id", "expCatCampus");
+      const expenseCatRows = await expenseCatRequest.query(`
+        SELECT
+          ISNULL(c.campus_name, 'Unassigned') AS campusName,
+          ISNULL(NULLIF(LTRIM(RTRIM(e.category)), ''), 'Other') AS category,
+          ISNULL(SUM(e.amount), 0) AS amount
+        FROM Expenses e
+        LEFT JOIN Campuses c ON c.id = e.campus_id
+        WHERE YEAR(e.date) = @year
+          ${month ? "AND MONTH(e.date) = @month" : ""}
+          AND ${expenseCatCampus}
+        GROUP BY c.campus_name, ISNULL(NULLIF(LTRIM(RTRIM(e.category)), ''), 'Other')
+        ORDER BY amount DESC
+      `);
+
+      type CashBucket = { cashIn: number; reversals: number; charges: number };
+      const cashMap = new Map<string, CashBucket>();
+      let cashSource: "audit" | "none" = "none";
+      const auditExists = await pool.request().query("SELECT OBJECT_ID('FeeAuditLog', 'U') AS id");
+      if (auditExists.recordset[0]?.id) {
+        cashSource = "audit";
+        const cfg = await loadKuickpayConfig(pool);
+        const configuredCharge = kuickpayCustomerChargePkr(cfg);
+        const cashRequest = pool.request().input("year", year);
+        const cashCampus = campusMatchOrAll(cashRequest, campusFilter, "ISNULL(a.campus_id, s.campus_id)", "cashCampus");
+        const cashRows = await cashRequest.query(`
+          SELECT
+            ISNULL(ISNULL(a.campus_id, s.campus_id), '') AS campusId,
+            MONTH(a.performed_on) AS month,
+            a.action_type AS actionType,
+            a.performed_by AS performedBy,
+            a.amount,
+            CASE
+              WHEN a.notes LIKE '%kuickpayCharge=%' THEN SUBSTRING(a.notes, CHARINDEX('kuickpayCharge=', a.notes), 40)
+              ELSE NULL
+            END AS notes
+          FROM FeeAuditLog a
+          INNER JOIN Students s ON s.id = a.student_id
+          WHERE YEAR(a.performed_on) = @year
+            AND a.action_type IN ('payment', 'collection_reversal', 'income_reversal')
+            AND ${cashCampus}
+        `);
+        for (const row of cashRows.recordset as Array<Record<string, unknown>>) {
+          const campusId = String(row.campusId || "");
+          const mon = Number(row.month);
+          const key = `${campusId}|${mon}`;
+          const bucket = cashMap.get(key) ?? { cashIn: 0, reversals: 0, charges: 0 };
+          const gross = moneyValue(row.amount);
+          const action = String(row.actionType || "");
+          if (action === "payment") {
+            const split = splitKuickpayCollection(
+              gross,
+              row.performedBy == null ? null : String(row.performedBy),
+              row.notes == null ? null : String(row.notes),
+              configuredCharge
+            );
+            bucket.cashIn += split.schoolAmount;
+            bucket.charges += split.kuickpayCharge;
+          } else {
+            bucket.reversals += gross;
+          }
+          cashMap.set(key, bucket);
+        }
+      }
+
+      type Cell = {
+        month: number;
+        billed: number;
+        collected: number;
+        outstanding: number;
+        vouchers: number;
+        students: number;
+        cashIn: number;
+        reversals: number;
+        expenses: number;
+        discount: number;
+        fine: number;
+        charges: number;
+      };
+      const blank = (mon: number): Cell => ({
+        month: mon, billed: 0, collected: 0, outstanding: 0, vouchers: 0, students: 0,
+        cashIn: 0, reversals: 0, expenses: 0, discount: 0, fine: 0, charges: 0,
+      });
+
+      const byCampus = new Map<string, { campusId: string; campusName: string; months: Cell[] }>();
+      const ensureCampus = (campusId: string, campusName: string) => {
+        const key = campusId || "";
+        let row = byCampus.get(key);
+        if (!row) {
+          row = { campusId: key, campusName: campusName || "Unassigned", months: Array.from({ length: 12 }, (_, i) => blank(i + 1)) };
+          byCampus.set(key, row);
+        } else if (row.campusName === "Unassigned" && campusName) {
+          row.campusName = campusName;
+        }
+        return row;
+      };
+
+      for (const row of campusRows.recordset as Array<Record<string, unknown>>) {
+        ensureCampus(String(row.campusId || ""), String(row.campusName || "Unassigned"));
+      }
+
+      const untimed = { billed: 0, collected: 0, outstanding: 0, vouchers: 0, discount: 0, fine: 0 };
+      for (const row of feeRows.recordset as Array<Record<string, unknown>>) {
+        const campus = ensureCampus(String(row.campusId || ""), String(row.campusName || "Unassigned"));
+        const mon = Number(row.month);
+        const billed = moneyValue(row.billed);
+        const collected = moneyValue(row.collected);
+        const outstanding = moneyValue(row.outstanding);
+        const vouchers = moneyValue(row.vouchers);
+        if (mon >= 1 && mon <= 12) {
+          const cell = campus.months[mon - 1];
+          cell.billed += billed;
+          cell.collected += collected;
+          cell.outstanding += outstanding;
+          cell.vouchers += vouchers;
+          cell.students += moneyValue(row.students);
+          cell.discount += moneyValue(row.discount);
+          cell.fine += moneyValue(row.fine);
+        } else {
+          untimed.billed += billed;
+          untimed.collected += collected;
+          untimed.outstanding += outstanding;
+          untimed.vouchers += vouchers;
+          untimed.discount += moneyValue(row.discount);
+          untimed.fine += moneyValue(row.fine);
+        }
+      }
+
+      for (const row of expenseMonthRows.recordset as Array<Record<string, unknown>>) {
+        const mon = Number(row.month);
+        if (mon < 1 || mon > 12) continue;
+        const campus = ensureCampus(String(row.campusId || ""), String(row.campusName || "Unassigned"));
+        campus.months[mon - 1].expenses += moneyValue(row.amount);
+      }
+
+      for (const [key, bucket] of cashMap) {
+        const splitAt = key.lastIndexOf("|");
+        const campusId = key.slice(0, splitAt);
+        const mon = Number(key.slice(splitAt + 1));
+        if (mon < 1 || mon > 12) continue;
+        const campus = ensureCampus(campusId, campusId ? "Unassigned" : "Unassigned");
+        campus.months[mon - 1].cashIn += bucket.cashIn;
+        campus.months[mon - 1].reversals += bucket.reversals;
+        campus.months[mon - 1].charges += bucket.charges;
+      }
+
+      const defaulterMap = new Map<string, number>();
+      for (const row of defaulterRows.recordset as Array<Record<string, unknown>>) {
+        defaulterMap.set(String(row.campusId || ""), moneyValue(row.defaulters));
+      }
+
+      const rate = (collected: number, billed: number) => (billed > 0 ? Math.round((collected / billed) * 1000) / 10 : 0);
+      const inPeriod = (cell: { month: number }) => !month || cell.month === month;
+
+      const campuses = [...byCampus.values()]
+        .map((campus) => {
+          const yearCells = campus.months;
+          const billed = yearCells.reduce((sum, cell) => sum + cell.billed, 0);
+          const collected = yearCells.reduce((sum, cell) => sum + cell.collected, 0);
+          const outstanding = yearCells.reduce((sum, cell) => sum + cell.outstanding, 0);
+          const cashIn = yearCells.reduce((sum, cell) => sum + cell.cashIn, 0);
+          const reversals = yearCells.reduce((sum, cell) => sum + cell.reversals, 0);
+          const expenses = yearCells.reduce((sum, cell) => sum + cell.expenses, 0);
+          const netCash = cashIn - reversals - expenses;
+          return {
+            campusId: campus.campusId,
+            campusName: campus.campusName,
+            months: yearCells.map((cell) => ({
+              month: cell.month,
+              billed: cell.billed,
+              collected: cell.collected,
+              outstanding: cell.outstanding,
+              vouchers: cell.vouchers,
+              students: cell.students,
+              cashIn: cell.cashIn,
+              reversals: cell.reversals,
+              expenses: cell.expenses,
+              discount: cell.discount,
+              fine: cell.fine,
+            })),
+            billed,
+            collected,
+            outstanding,
+            cashIn,
+            reversals,
+            expenses,
+            netCash,
+            collectionRate: rate(collected, billed),
+            defaulters: defaulterMap.get(campus.campusId) || 0,
+          };
+        })
+        .filter((campus) => campus.campusName !== "Unassigned" || campus.billed || campus.collected || campus.cashIn || campus.expenses)
+        .sort((a, b) => a.campusName.localeCompare(b.campusName));
+
+      const periodCells = campuses.flatMap((campus) => campus.months.filter((cell) => inPeriod(cell)));
+      const sumCells = (pick: (cell: (typeof periodCells)[number]) => number) => periodCells.reduce((sum, cell) => sum + pick(cell), 0);
+      const billed = sumCells((cell) => cell.billed) + (month ? 0 : untimed.billed);
+      const collected = sumCells((cell) => cell.collected) + (month ? 0 : untimed.collected);
+      const outstanding = sumCells((cell) => cell.outstanding) + (month ? 0 : untimed.outstanding);
+      const cashIn = sumCells((cell) => cell.cashIn);
+      const reversals = sumCells((cell) => cell.reversals);
+      const expensesTotal = sumCells((cell) => cell.expenses);
+      const netCashIn = cashIn - reversals;
+      const gatewayCharges = campuses.reduce((sum, campus) => {
+        const source = byCampus.get(campus.campusId);
+        if (!source) return sum;
+        return sum + source.months.filter((cell) => inPeriod(cell)).reduce((inner, cell) => inner + cell.charges, 0);
+      }, 0);
+
+      const headLabels: Array<[string, string]> = [
+        ["tuition", "Tuition"],
+        ["admission", "Admission"],
+        ["security", "Security"],
+        ["registration", "Registration"],
+        ["exam", "Exam"],
+        ["transport", "Transport"],
+        ["misc", "Misc"],
+        ["summerCamp", "Summer camp"],
+        ["idCard", "ID card"],
+        ["trip", "Trip"],
+        ["arrears", "Arrears"],
+      ];
+      const headSource = (headRow.recordset[0] || {}) as Record<string, unknown>;
+      const heads = headLabels
+        .map(([key, head]) => ({ head, amount: moneyValue(headSource[key]) }))
+        .filter((row) => row.amount > 0);
+
+      const agingMap = new Map<string, {
+        campusId: string; campusName: string; current: number; days1to30: number;
+        days31to60: number; days61to90: number; days90plus: number; total: number;
+      }>();
+      try {
+        const agingRequest = pool.request();
+        const agingCampus = campusMatchOrAll(agingRequest, campusFilter, "s.campus_id", "ageCampus");
+        const agingRows = await agingRequest.query(`
+          SELECT
+            ISNULL(s.campus_id, '') AS campusId,
+            ISNULL(c.campus_name, 'Unassigned') AS campusName,
+            CASE
+              WHEN f.due_date IS NULL OR CONVERT(date, f.due_date) >= CONVERT(date, GETDATE()) THEN 0
+              WHEN DATEDIFF(day, f.due_date, GETDATE()) <= 30 THEN 1
+              WHEN DATEDIFF(day, f.due_date, GETDATE()) <= 60 THEN 2
+              WHEN DATEDIFF(day, f.due_date, GETDATE()) <= 90 THEN 3
+              ELSE 4
+            END AS bucket,
+            ISNULL(SUM(CASE WHEN ISNULL(f.balance_amount, 0) > 0 THEN f.balance_amount ELSE 0 END), 0) AS amount
+          FROM Fees f
+          INNER JOIN Students s ON s.id = f.student_id
+          LEFT JOIN Campuses c ON c.id = s.campus_id
+          WHERE ISNULL(f.status, '') <> 'Cancelled'
+            AND ISNULL(f.balance_amount, 0) > 0
+            AND ${agingCampus}
+          GROUP BY
+            ISNULL(s.campus_id, ''),
+            ISNULL(c.campus_name, 'Unassigned'),
+            CASE
+              WHEN f.due_date IS NULL OR CONVERT(date, f.due_date) >= CONVERT(date, GETDATE()) THEN 0
+              WHEN DATEDIFF(day, f.due_date, GETDATE()) <= 30 THEN 1
+              WHEN DATEDIFF(day, f.due_date, GETDATE()) <= 60 THEN 2
+              WHEN DATEDIFF(day, f.due_date, GETDATE()) <= 90 THEN 3
+              ELSE 4
+            END
+        `);
+        for (const row of agingRows.recordset as Array<Record<string, unknown>>) {
+          const campusId = String(row.campusId || "");
+          const current = agingMap.get(campusId) ?? {
+            campusId,
+            campusName: String(row.campusName || "Unassigned"),
+            current: 0, days1to30: 0, days31to60: 0, days61to90: 0, days90plus: 0, total: 0,
+          };
+          const amount = moneyValue(row.amount);
+          const bucket = Number(row.bucket);
+          if (bucket === 0) current.current += amount;
+          else if (bucket === 1) current.days1to30 += amount;
+          else if (bucket === 2) current.days31to60 += amount;
+          else if (bucket === 3) current.days61to90 += amount;
+          else current.days90plus += amount;
+          current.total += amount;
+          agingMap.set(campusId, current);
+        }
+      } catch (agingErr) {
+        console.warn("Finance aging skipped:", agingErr);
+      }
+      const aging = [...agingMap.values()]
+        .filter((row) => row.total > 0)
+        .sort((a, b) => b.days90plus - a.days90plus || b.total - a.total);
+
+      res.json({
+        year,
+        month: month || null,
+        cashSource,
+        summary: {
+          billed,
+          collected,
+          outstanding,
+          cashIn,
+          reversals,
+          netCashIn,
+          gatewayCharges,
+          expenses: expensesTotal,
+          netAfterExpenses: netCashIn - expensesTotal,
+          collectionRate: rate(collected, billed),
+          vouchers: sumCells((cell) => cell.vouchers) + (month ? 0 : untimed.vouchers),
+          students: moneyValue(periodDefaulters.recordset[0]?.students),
+          defaulters: moneyValue(periodDefaulters.recordset[0]?.defaulters),
+          discount: sumCells((cell) => cell.discount) + (month ? 0 : untimed.discount),
+          fine: sumCells((cell) => cell.fine) + (month ? 0 : untimed.fine),
+        },
+        untimed,
+        campuses,
+        heads,
+        feeTypes: (typeRows.recordset as Array<Record<string, unknown>>).map((row) => ({
+          feeType: String(row.feeType || "Monthly"),
+          billed: moneyValue(row.billed),
+          collected: moneyValue(row.collected),
+          outstanding: moneyValue(row.outstanding),
+          vouchers: moneyValue(row.vouchers),
+        })),
+        methods: (methodRows.recordset as Array<Record<string, unknown>>).map((row) => ({
+          method: String(row.method || "Not recorded"),
+          amount: moneyValue(row.amount),
+          vouchers: moneyValue(row.vouchers),
+        })),
+        aging,
+        classes: (classRows.recordset as Array<Record<string, unknown>>).map((row) => ({
+          campusName: String(row.campusName || "Unassigned"),
+          className: String(row.className || "Unassigned"),
+          sectionName: row.sectionName == null ? null : String(row.sectionName),
+          students: moneyValue(row.students),
+          billed: moneyValue(row.billed),
+          collected: moneyValue(row.collected),
+          outstanding: moneyValue(row.outstanding),
+        })),
+        expenses: (expenseCatRows.recordset as Array<Record<string, unknown>>).map((row) => ({
+          campusName: String(row.campusName || "Unassigned"),
+          category: String(row.category || "Other"),
+          amount: moneyValue(row.amount),
+        })),
+      });
+    } catch (err) {
+      sendServerError(res, err, "Error loading finance desk");
+    }
+  });
+
   // Dashboard Stats Route (single source of truth for KPIs)
   app.get("/api/dashboard-stats", async (req, res) => {
     try {

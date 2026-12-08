@@ -13,6 +13,12 @@ import QuickPaySetup from './pages/QuickPaySetup';
 import AttendancePage from './pages/Attendance';
 import Expenses from './pages/Expenses';
 import Reports from './pages/Reports';
+import FinanceDeskLayout from './pages/finance/FinanceDeskLayout';
+import FinanceOverview from './pages/finance/FinanceOverview';
+import FinanceCampusSheet from './pages/finance/FinanceCampusSheet';
+import FinanceCashSheet from './pages/finance/FinanceCashSheet';
+import FinanceLedgers from './pages/finance/FinanceLedgers';
+import FinanceAging from './pages/finance/FinanceAging';
 import UserManagement from './pages/UserManagement';
 import RoleManagement from './pages/RoleManagement';
 import StaffManagement from './pages/StaffManagement';
@@ -184,6 +190,15 @@ function AppShell({
               {canAccess(user, 'fees') && <Route path="fees" element={<FeeManagement />} />}
               {canAccess(user, 'expenses') && <Route path="expenses" element={<Expenses />} />}
               {canAccess(user, 'reports') && <Route path="reports" element={<Reports />} />}
+              {canAccess(user, 'finance-desk') && (
+                <Route path="finance-desk" element={<FinanceDeskLayout />}>
+                  <Route index element={<FinanceOverview />} />
+                  <Route path="campuses" element={<FinanceCampusSheet />} />
+                  <Route path="cash" element={<FinanceCashSheet />} />
+                  <Route path="aging" element={<FinanceAging />} />
+                  <Route path="ledgers" element={<FinanceLedgers />} />
+                </Route>
+              )}
               {canAccess(user, 'quickpay') && <Route path="quickpay" element={<QuickPaySetup />} />}
               {canAccess(user, 'attendance') && <Route path="attendance" element={<AttendancePage />} />}
             </Route>

@@ -36,6 +36,7 @@ export const PATH_TO_MODULE: Record<string, string> = {
   '/fees': 'fees',
   '/expenses': 'expenses',
   '/reports': 'reports',
+  '/finance-desk': 'finance-desk',
   '/quickpay': 'quickpay',
 };
 
@@ -97,6 +98,7 @@ export function firstAccessiblePath(
     '/documents',
     '/expenses',
     '/reports',
+    '/finance-desk',
     '/staff',
     '/users',
     '/roles',

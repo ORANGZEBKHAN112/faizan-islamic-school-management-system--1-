@@ -1,5 +1,5 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios';
-import type { User, AppRole, PermissionMap, PermissionModuleDef, Fee, FeeDefaulterRow, ClassCollectionRow, DailyCollectionReport, ExamReport, ExamMeritRow, ExamCumulative } from '../types';
+import type { User, AppRole, PermissionMap, PermissionModuleDef, Fee, FeeDefaulterRow, ClassCollectionRow, DailyCollectionReport, FinanceDeskReport, ExamReport, ExamMeritRow, ExamCumulative } from '../types';
 
 const API_BASE_URL = '/api';
 const REFERENCE_COLLECTIONS = new Set(['campuses', 'classes']);
@@ -585,6 +585,11 @@ export const dataService = {
   async fetchReportSummary(params?: { campusId?: string; year?: number | string }) {
     const response = await api.get('/reports/summary', { params });
     return response.data;
+  },
+
+  async fetchFinanceDesk(params?: { campusId?: string; year?: number | string; month?: number | string }) {
+    const response = await api.get('/finance-desk', { params });
+    return response.data as FinanceDeskReport;
   },
 
   async fetchGenerateFees(params?: {

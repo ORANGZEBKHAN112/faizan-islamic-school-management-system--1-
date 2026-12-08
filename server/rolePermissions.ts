@@ -37,6 +37,7 @@ export const APP_MODULES: AppModuleDef[] = [
   { key: "fees", label: "Fees", group: "Finance" },
   { key: "expenses", label: "Expenses", group: "Finance" },
   { key: "reports", label: "Reports", group: "Finance" },
+  { key: "finance-desk", label: "Finance Desk", group: "Finance Desk" },
   { key: "quickpay", label: "Quick Pay", group: "System" },
 ];
 
@@ -106,6 +107,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
     ["fees", full()],
     ["expenses", full()],
     ["reports", full()],
+    ["finance-desk", viewOnly()],
     ["quickpay", full()],
   ]),
   Teacher: buildMap([
@@ -128,6 +130,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
     ["fees", viewOnly()],
     ["expenses", viewOnly()],
     ["reports", viewOnly()],
+    ["finance-desk", viewOnly()],
     ["bookstore", full()],
   ]),
   Accountant: buildMap([
@@ -135,6 +138,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
     ["fees", full()],
     ["expenses", full()],
     ["reports", viewOnly()],
+    ["finance-desk", viewOnly()],
     ["bookstore", viewOnly()],
   ]),
   /** Fee desk: same fee generate/pay rights as Admin finance, plus Kuickpay setup. */
@@ -144,6 +148,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, PermissionMap> = {
     ["fees", full()],
     ["expenses", none()],
     ["reports", viewOnly()],
+    ["finance-desk", viewOnly()],
     ["quickpay", full()],
   ]),
   Student: buildMap([["dashboard", viewOnly()]]),

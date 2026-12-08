@@ -56,6 +56,7 @@ export const en = {
       students: 'Students & Admissions',
       academics: 'Academics',
       finance: 'Finance',
+      financeDesk: 'Finance Desk',
       system: 'System',
     },
     dashboard: 'Dashboard',
@@ -78,6 +79,7 @@ export const en = {
     fees: 'Fees',
     expenses: 'Expenses',
     reports: 'Reports',
+    financeDesk: 'Finance Desk',
     quickpay: 'Kuickpay',
   },
   pages: {
@@ -166,6 +168,10 @@ export const en = {
     reports: {
       title: 'Reports',
       description: 'Analyze school financial performance and metrics.',
+    },
+    financeDesk: {
+      title: 'Finance Desk',
+      description: 'Demand, collection, campus comparison, cash, and how old the dues are.',
     },
     quickpay: {
       title: 'Kuickpay Integration',

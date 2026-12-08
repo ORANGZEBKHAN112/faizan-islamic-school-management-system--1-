@@ -58,6 +58,7 @@ export const ar: LocaleMessages = {
       students: 'الطلاب والقبول',
       academics: 'الأكاديميات',
       finance: 'المالية',
+      financeDesk: 'مكتب المالية',
       system: 'النظام',
     },
     dashboard: 'لوحة التحكم',
@@ -80,6 +81,7 @@ export const ar: LocaleMessages = {
     fees: 'الرسوم',
     expenses: 'المصروفات',
     reports: 'التقارير',
+    financeDesk: 'مكتب المالية',
     quickpay: 'Kuickpay',
   },
   pages: {
@@ -168,6 +170,10 @@ export const ar: LocaleMessages = {
     reports: {
       title: 'التقارير',
       description: 'تحليل الأداء المالي والمؤشرات في المدرسة.',
+    },
+    financeDesk: {
+      title: 'مكتب المالية',
+      description: 'ورقة واحدة في كل مرة: نظرة عامة، تحصيل الفروع، النقد، أو دفتر.',
     },
     quickpay: {
       title: 'تكامل Kuickpay',

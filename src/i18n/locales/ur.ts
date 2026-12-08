@@ -58,6 +58,7 @@ export const ur: LocaleMessages = {
       students: 'طلبہ و داخلہ',
       academics: 'تعلیم',
       finance: 'مالیات',
+      financeDesk: 'فنانس ڈیسک',
       system: 'سسٹم',
     },
     dashboard: 'ڈیش بورڈ',
@@ -80,6 +81,7 @@ export const ur: LocaleMessages = {
     fees: 'فیس',
     expenses: 'اخراجات',
     reports: 'رپورٹس',
+    financeDesk: 'فنانس ڈیسک',
     quickpay: 'Kuickpay',
   },
   pages: {
@@ -168,6 +170,10 @@ export const ur: LocaleMessages = {
     reports: {
       title: 'رپورٹس',
       description: 'اسکول کی مالی کارکردگی اور اعداد و شمار کا تجزیہ۔',
+    },
+    financeDesk: {
+      title: 'فنانس ڈیسک',
+      description: 'ایک وقت میں ایک شیٹ: جائزہ، کیمپس وصولی، نقد رقم، یا لیجر۔',
     },
     quickpay: {
       title: 'Kuickpay انٹیگریشن',
