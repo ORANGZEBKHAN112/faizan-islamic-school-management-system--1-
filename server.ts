@@ -9621,34 +9621,60 @@ async function startServer() {
         `);
     } else {
       const year = new Date().getFullYear();
-      const countResult = await pool!.request()
-        .input("pattern", `STU-${year}-%`)
-        .query("SELECT COUNT(*) AS cnt FROM Students WHERE admission_no LIKE @pattern");
-      const seq = (countResult.recordset[0]?.cnt ?? 0) + 1;
-      rollNumber = `STU-${year}-${String(seq).padStart(4, "0")}`;
-      studentId = crypto.randomUUID();
+      const prefix = `STU-${year}-`;
+      // COUNT(*) + 1 collides when roll numbers have gaps (e.g. 0001 and 0003 → next count is 0003).
+      const nextRollNumber = async () => {
+        const seqResult = await pool!.request()
+          .input("prefix", prefix)
+          .input("pattern", `${prefix}%`)
+          .query(`
+            SELECT ISNULL(MAX(TRY_CAST(SUBSTRING(admission_no, LEN(@prefix) + 1, 20) AS INT)), 0) AS maxSeq
+            FROM Students
+            WHERE admission_no LIKE @pattern
+          `);
+        const seq = (Number(seqResult.recordset[0]?.maxSeq) || 0) + 1;
+        return `${prefix}${String(seq).padStart(4, "0")}`;
+      };
 
-      await pool!.request()
-        .input("id", studentId)
-        .input("campus_id", app.campus_id || app.campusId)
-        .input("class_id", app.class_id || app.classId)
-        .input("admission_no", rollNumber)
-        .input("student_name", app.applicant_name || app.applicantName)
-        .input("father_name", app.father_name || app.fatherName)
-        .input("father_cnic", fatherCnic || null)
-        .input("father_mobile", app.contact_number || app.contactNumber)
-        .input("registration_no", app.student_bform || app.studentBform || null)
-        .input("dob", app.date_of_birth || app.dateOfBirth)
-        .input("admission_date", admissionDate)
-        .input("gender", app.gender)
-        .input("address", app.address)
-        .input("status", "Pending")
-        .query(`
-          INSERT INTO Students (id, campus_id, class_id, admission_no, registration_no, student_name, father_name,
-            father_cnic, father_mobile, dob, admission_date, gender, address, status, outstanding_fees)
-          VALUES (@id, @campus_id, @class_id, @admission_no, @registration_no, @student_name, @father_name,
-            @father_cnic, @father_mobile, @dob, @admission_date, @gender, @address, @status, 0)
-        `);
+      let inserted = false;
+      let lastError: unknown;
+      studentId = "";
+      rollNumber = "";
+      for (let attempt = 0; attempt < 5 && !inserted; attempt++) {
+        rollNumber = await nextRollNumber();
+        studentId = crypto.randomUUID();
+        try {
+          await pool!.request()
+            .input("id", studentId)
+            .input("campus_id", app.campus_id || app.campusId)
+            .input("class_id", app.class_id || app.classId)
+            .input("admission_no", rollNumber)
+            .input("student_name", app.applicant_name || app.applicantName)
+            .input("father_name", app.father_name || app.fatherName)
+            .input("father_cnic", fatherCnic || null)
+            .input("father_mobile", app.contact_number || app.contactNumber)
+            .input("registration_no", app.student_bform || app.studentBform || null)
+            .input("dob", app.date_of_birth || app.dateOfBirth)
+            .input("admission_date", admissionDate)
+            .input("gender", app.gender)
+            .input("address", app.address)
+            .input("status", "Pending")
+            .query(`
+              INSERT INTO Students (id, campus_id, class_id, admission_no, registration_no, student_name, father_name,
+                father_cnic, father_mobile, dob, admission_date, gender, address, status, outstanding_fees)
+              VALUES (@id, @campus_id, @class_id, @admission_no, @registration_no, @student_name, @father_name,
+                @father_cnic, @father_mobile, @dob, @admission_date, @gender, @address, @status, 0)
+            `);
+          inserted = true;
+        } catch (err) {
+          const dbNumber = (err as { number?: number }).number;
+          const dbMessage = err instanceof Error ? err.message : String(err);
+          const duplicateRoll = dbNumber === 2601 || dbNumber === 2627 || /UX_Students_admission_no|duplicate key/i.test(dbMessage);
+          if (!duplicateRoll) throw err;
+          lastError = err;
+        }
+      }
+      if (!inserted) throw lastError ?? new Error("Could not allocate a unique admission number");
 
       try {
         const hashed = await bcrypt.hash(rollNumber, 10);
