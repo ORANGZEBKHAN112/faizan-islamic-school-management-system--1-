@@ -80,6 +80,7 @@ export const ur: LocaleMessages = {
     fees: 'فیس',
     expenses: 'اخراجات',
     reports: 'رپورٹس',
+    feeReports: 'فیس رپورٹس',
     quickpay: 'Kuickpay',
   },
   pages: {
@@ -168,6 +169,10 @@ export const ur: LocaleMessages = {
     reports: {
       title: 'رپورٹس',
       description: 'اسکول کی مالی کارکردگی اور اعداد و شمار کا تجزیہ۔',
+    },
+    feeReports: {
+      title: 'فیس رپورٹس',
+      description: 'موجودہ مہینے کی فیس ماسٹر اور ڈسکاؤنٹ فہرست ڈاؤن لوڈ کریں۔',
     },
     quickpay: {
       title: 'Kuickpay انٹیگریشن',

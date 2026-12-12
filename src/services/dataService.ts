@@ -1,5 +1,5 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios';
-import type { User, AppRole, PermissionMap, PermissionModuleDef, Fee, FeeDefaulterRow, ClassCollectionRow, DailyCollectionReport, ExamReport, ExamMeritRow, ExamCumulative } from '../types';
+import type { User, AppRole, PermissionMap, PermissionModuleDef, Fee, FeeDefaulterRow, ClassCollectionRow, DailyCollectionReport, FeeMasterSourceRow, DiscountReportRow, ExamReport, ExamMeritRow, ExamCumulative } from '../types';
 
 const API_BASE_URL = '/api';
 const REFERENCE_COLLECTIONS = new Set(['campuses', 'classes']);
@@ -715,9 +715,19 @@ export const dataService = {
     return response.data as { year: number; rows: ClassCollectionRow[] };
   },
 
-  async fetchDailyCollection(params?: { campusId?: string; date?: string }) {
+  async fetchDailyCollection(params?: { campusId?: string; date?: string; from?: string; to?: string }) {
     const response = await api.get('/reports/daily-collection', { params });
     return response.data as DailyCollectionReport;
+  },
+
+  async fetchFeeMaster(params?: { campusId?: string; from?: string; to?: string }) {
+    const response = await api.get('/reports/fee-master', { params });
+    return response.data as { from: string; to: string; rows: FeeMasterSourceRow[] };
+  },
+
+  async fetchDiscountReport(params?: { campusId?: string }) {
+    const response = await api.get('/reports/discounts', { params });
+    return response.data as { rows: DiscountReportRow[] };
   },
 
   async fetchAccountRoll(params?: { campusId?: string; status?: string }) {

@@ -80,6 +80,7 @@ export const ar: LocaleMessages = {
     fees: 'الرسوم',
     expenses: 'المصروفات',
     reports: 'التقارير',
+    feeReports: 'تقارير الرسوم',
     quickpay: 'Kuickpay',
   },
   pages: {
@@ -168,6 +169,10 @@ export const ar: LocaleMessages = {
     reports: {
       title: 'التقارير',
       description: 'تحليل الأداء المالي والمؤشرات في المدرسة.',
+    },
+    feeReports: {
+      title: 'تقارير الرسوم',
+      description: 'تنزيل تقرير الرسوم الرئيسي للشهر الحالي وقائمة الخصومات.',
     },
     quickpay: {
       title: 'تكامل Kuickpay',

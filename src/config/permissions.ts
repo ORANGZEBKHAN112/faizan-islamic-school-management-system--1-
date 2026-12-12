@@ -36,6 +36,7 @@ export const PATH_TO_MODULE: Record<string, string> = {
   '/fees': 'fees',
   '/expenses': 'expenses',
   '/reports': 'reports',
+  '/fee-reports': 'reports',
   '/quickpay': 'quickpay',
 };
 

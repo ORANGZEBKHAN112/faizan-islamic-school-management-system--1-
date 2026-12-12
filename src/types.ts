@@ -205,12 +205,60 @@ export interface DailyCollectionLine {
 
 export interface DailyCollectionReport {
   date: string;
+  from?: string;
+  to?: string;
   collected: number;
   studentPaid?: number;
   kuickpayCharges?: number;
   reversed: number;
   net: number;
   lines: DailyCollectionLine[];
+}
+
+/** One voucher inside a month, before Fee Master rolls a student-month into one row. */
+export interface FeeMasterSourceRow {
+  id: string;
+  studentId: string;
+  feeType: string;
+  month: number;
+  year: number;
+  createdAt: string;
+  amount: number;
+  tuitionFee: number;
+  admissionFee: number;
+  securityFee: number;
+  registrationFee: number;
+  examFee: number;
+  transportFee: number;
+  miscFee: number;
+  summerCampFee: number;
+  idCardFee: number;
+  tripFee: number;
+  discountAmount: number;
+  fineAmount: number;
+  arrears: number;
+  paidAmount: number;
+  studentStatus: string;
+  admissionNo: string;
+  grNo: string;
+  studentName: string;
+  fatherName: string;
+  gender: string;
+  className: string;
+  sectionName: string;
+  campusName: string;
+  campusCity: string;
+  region: string;
+  contactNo: string;
+}
+
+export interface DiscountReportRow {
+  studentStatus: string;
+  admissionNo: string;
+  campusName: string;
+  studentName: string;
+  className: string;
+  discountAmount: number;
 }
 
 export interface QuickPayConfig {

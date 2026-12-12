@@ -9982,12 +9982,26 @@ async function startServer() {
       const authUser = await loadAuthUser(req);
       if (!authUser) return res.status(401).json({ message: "Unauthorized" });
       const { filter: campusFilter, denied } = resolveCampusFilter(authUser, req.query.campusId);
-      const date = String(req.query.date || "").trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-        return res.status(400).json({ message: "date is required (YYYY-MM-DD)" });
+      const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+      const single = String(req.query.date || "").trim();
+      let fromDate = String(req.query.from || "").trim();
+      let toDate = String(req.query.to || "").trim();
+      if (!fromDate && !toDate && single) {
+        fromDate = single;
+        toDate = single;
+      }
+      if (!fromDate) fromDate = toDate;
+      if (!toDate) toDate = fromDate;
+      if (!isoDate.test(fromDate) || !isoDate.test(toDate)) {
+        return res.status(400).json({ message: "from and to are required (YYYY-MM-DD)" });
+      }
+      if (fromDate > toDate) {
+        return res.status(400).json({ message: "from must be on or before to" });
       }
       const empty = {
-        date,
+        date: fromDate,
+        from: fromDate,
+        to: toDate,
         collected: 0,
         studentPaid: 0,
         kuickpayCharges: 0,
@@ -10021,7 +10035,8 @@ async function startServer() {
         INNER JOIN Students s ON s.id = a.student_id
         LEFT JOIN Campuses cp ON cp.id = ISNULL(a.campus_id, s.campus_id)
         WHERE a.action_type IN ('payment', 'collection_reversal', 'income_reversal')
-          AND CONVERT(date, a.performed_on) = CONVERT(date, @reportDate)
+          AND CONVERT(date, a.performed_on) >= CONVERT(date, @fromDate)
+          AND CONVERT(date, a.performed_on) <= CONVERT(date, @toDate)
           AND ${campusSql}
         ORDER BY a.performed_on, s.student_name
       `);
@@ -10062,7 +10077,9 @@ async function startServer() {
       }
 
       res.json({
-        date,
+        date: fromDate,
+        from: fromDate,
+        to: toDate,
         collected,
         studentPaid,
         kuickpayCharges,
@@ -10072,6 +10089,179 @@ async function startServer() {
       });
     } catch (err) {
       sendServerError(res, err, "Error loading daily collection");
+    }
+  });
+
+  app.get("/api/reports/fee-master", async (req, res) => {
+    try {
+      if (!pool || !pool.connected) await connectToDb();
+      if (!pool) return res.status(503).json({ message: "Database connection not available" });
+
+      const authUser = await loadAuthUser(req);
+      if (!authUser) return res.status(401).json({ message: "Unauthorized" });
+      const { filter: campusFilter, denied } = resolveCampusFilter(authUser, req.query.campusId);
+      const parsePeriod = (value: string) => {
+        const match = /^(\d{4})-(\d{2})$/.exec(value);
+        if (!match) return null;
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        if (month < 1 || month > 12) return null;
+        return { year, month, key: year * 100 + month };
+      };
+      const from = parsePeriod(String(req.query.from || "").trim());
+      const to = parsePeriod(String(req.query.to || "").trim());
+      if (!from || !to) {
+        return res.status(400).json({ message: "from and to are required (YYYY-MM)" });
+      }
+      if (from.key > to.key) {
+        return res.status(400).json({ message: "from must be on or before to" });
+      }
+      const empty = { from: `${from.year}-${String(from.month).padStart(2, "0")}`, to: `${to.year}-${String(to.month).padStart(2, "0")}`, rows: [] as unknown[] };
+      if (denied) return res.json(empty);
+
+      const historyMonth = from.month === 1 ? 12 : from.month - 1;
+      const historyYear = from.month === 1 ? from.year - 1 : from.year;
+      const request = pool.request()
+        .input("fromKey", from.key)
+        .input("toKey", to.key)
+        .input("historyKey", historyYear * 100 + historyMonth);
+      const campusSql = campusMatchOrAll(request, campusFilter, "s.campus_id", "campusId");
+      const result = await request.query(`
+        SELECT
+          f.id,
+          f.student_id AS studentId,
+          f.fee_type AS feeType,
+          f.month,
+          f.year,
+          CONVERT(VARCHAR(19), f.created_at, 120) AS createdAt,
+          ISNULL(f.amount, 0) AS amount,
+          ISNULL(f.tuition_fee, 0) AS tuitionFee,
+          ISNULL(f.admission_fee, 0) AS admissionFee,
+          ISNULL(f.security_fee, 0) AS securityFee,
+          ISNULL(f.registration_fee, 0) AS registrationFee,
+          ISNULL(f.exam_fee, 0) AS examFee,
+          ISNULL(f.transport_fee, 0) AS transportFee,
+          ISNULL(f.misc_fee, 0) AS miscFee,
+          ISNULL(f.summer_camp_fee, 0) AS summerCampFee,
+          ISNULL(f.id_card_fee, 0) AS idCardFee,
+          ISNULL(f.trip_fee, 0) AS tripFee,
+          ISNULL(f.discount_amount, 0) AS discountAmount,
+          ISNULL(f.fine_amount, 0) AS fineAmount,
+          ISNULL(f.arrears, 0) AS arrears,
+          ISNULL(f.paid_amount, 0) AS paidAmount,
+          ISNULL(s.status, '') AS studentStatus,
+          ISNULL(s.admission_no, '') AS admissionNo,
+          ISNULL(s.gr_no, '') AS grNo,
+          ISNULL(s.student_name, '') AS studentName,
+          ISNULL(s.father_name, '') AS fatherName,
+          ISNULL(s.gender, '') AS gender,
+          ISNULL(cl.class_name, '') AS className,
+          ISNULL(cl.section_name, '') AS sectionName,
+          ISNULL(cp.campus_name, '') AS campusName,
+          ISNULL(cp.city, '') AS campusCity,
+          ISNULL(cp.region, '') AS region,
+          ISNULL(cp.phone, '') AS contactNo
+        FROM Fees f
+        INNER JOIN Students s ON s.id = f.student_id
+        LEFT JOIN Classes cl ON cl.id = s.class_id
+        LEFT JOIN Campuses cp ON cp.id = s.campus_id
+        WHERE f.fee_type IN ('Monthly', 'Admission', 'ID Card')
+          AND ISNULL(f.status, '') NOT IN ('Cancelled', 'Carried Forward')
+          AND (f.year * 100 + f.month) BETWEEN @historyKey AND @toKey
+          AND ${campusSql}
+          AND EXISTS (
+            SELECT 1
+            FROM Fees fx
+            WHERE fx.student_id = f.student_id
+              AND fx.fee_type IN ('Monthly', 'Admission', 'ID Card')
+              AND ISNULL(fx.status, '') NOT IN ('Cancelled', 'Carried Forward')
+              AND (fx.year * 100 + fx.month) BETWEEN @fromKey AND @toKey
+          )
+        ORDER BY f.student_id, f.year, f.month, f.created_at
+      `);
+
+      const rows = result.recordset.map((row: Record<string, unknown>) => ({
+        id: String(row.id || ""),
+        studentId: String(row.studentId || ""),
+        feeType: String(row.feeType || ""),
+        month: Number(row.month || 0),
+        year: Number(row.year || 0),
+        createdAt: String(row.createdAt || ""),
+        amount: moneyValue(row.amount),
+        tuitionFee: moneyValue(row.tuitionFee),
+        admissionFee: moneyValue(row.admissionFee),
+        securityFee: moneyValue(row.securityFee),
+        registrationFee: moneyValue(row.registrationFee),
+        examFee: moneyValue(row.examFee),
+        transportFee: moneyValue(row.transportFee),
+        miscFee: moneyValue(row.miscFee),
+        summerCampFee: moneyValue(row.summerCampFee),
+        idCardFee: moneyValue(row.idCardFee),
+        tripFee: moneyValue(row.tripFee),
+        discountAmount: moneyValue(row.discountAmount),
+        fineAmount: moneyValue(row.fineAmount),
+        arrears: moneyValue(row.arrears),
+        paidAmount: moneyValue(row.paidAmount),
+        studentStatus: String(row.studentStatus || ""),
+        admissionNo: String(row.admissionNo || ""),
+        grNo: String(row.grNo || ""),
+        studentName: String(row.studentName || ""),
+        fatherName: String(row.fatherName || ""),
+        gender: String(row.gender || ""),
+        className: String(row.className || ""),
+        sectionName: String(row.sectionName || ""),
+        campusName: String(row.campusName || ""),
+        campusCity: String(row.campusCity || ""),
+        region: String(row.region || ""),
+        contactNo: String(row.contactNo || ""),
+      }));
+
+      res.json({ ...empty, rows });
+    } catch (err) {
+      sendServerError(res, err, "Error loading fee master report");
+    }
+  });
+
+  app.get("/api/reports/discounts", async (req, res) => {
+    try {
+      if (!pool || !pool.connected) await connectToDb();
+      if (!pool) return res.status(503).json({ message: "Database connection not available" });
+
+      const authUser = await loadAuthUser(req);
+      if (!authUser) return res.status(401).json({ message: "Unauthorized" });
+      const { filter: campusFilter, denied } = resolveCampusFilter(authUser, req.query.campusId);
+      if (denied) return res.json({ rows: [] });
+
+      const request = pool.request();
+      const campusSql = campusMatchOrAll(request, campusFilter, "s.campus_id", "campusId");
+      const result = await request.query(`
+        SELECT
+          ISNULL(s.status, '') AS studentStatus,
+          ISNULL(s.admission_no, '') AS admissionNo,
+          ISNULL(cp.campus_name, '') AS campusName,
+          ISNULL(s.student_name, '') AS studentName,
+          ISNULL(cl.class_name, '') AS className,
+          ISNULL(s.standard_fee_discount, 0) AS discountAmount
+        FROM Students s
+        LEFT JOIN Campuses cp ON cp.id = s.campus_id
+        LEFT JOIN Classes cl ON cl.id = s.class_id
+        WHERE ISNULL(s.standard_fee_discount, 0) > 0
+          AND ${campusSql}
+        ORDER BY cp.campus_name, cl.class_name, s.student_name
+      `);
+
+      res.json({
+        rows: result.recordset.map((row: Record<string, unknown>) => ({
+          studentStatus: String(row.studentStatus || ""),
+          admissionNo: String(row.admissionNo || ""),
+          campusName: String(row.campusName || ""),
+          studentName: String(row.studentName || ""),
+          className: String(row.className || ""),
+          discountAmount: moneyValue(row.discountAmount),
+        })),
+      });
+    } catch (err) {
+      sendServerError(res, err, "Error loading discount report");
     }
   });
 

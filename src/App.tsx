@@ -13,6 +13,7 @@ import QuickPaySetup from './pages/QuickPaySetup';
 import AttendancePage from './pages/Attendance';
 import Expenses from './pages/Expenses';
 import Reports from './pages/Reports';
+import FeeReports from './pages/FeeReports';
 import UserManagement from './pages/UserManagement';
 import RoleManagement from './pages/RoleManagement';
 import StaffManagement from './pages/StaffManagement';
@@ -183,6 +184,7 @@ function AppShell({
               {canAccess(user, 'fees') && <Route path="fees" element={<FeeManagement />} />}
               {canAccess(user, 'expenses') && <Route path="expenses" element={<Expenses />} />}
               {canAccess(user, 'reports') && <Route path="reports" element={<Reports />} />}
+              {canAccess(user, 'reports') && <Route path="fee-reports" element={<FeeReports />} />}
               {canAccess(user, 'quickpay') && <Route path="quickpay" element={<QuickPaySetup />} />}
               {canAccess(user, 'attendance') && <Route path="attendance" element={<AttendancePage />} />}
             </Route>

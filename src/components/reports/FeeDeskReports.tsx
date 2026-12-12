@@ -55,7 +55,8 @@ export default function FeeDeskReports({
   year: string;
 }) {
   const [month, setMonth] = useState(new Date().getMonth() + 1);
-  const [date, setDate] = useState(todayIso);
+  const [fromDate, setFromDate] = useState(todayIso);
+  const [toDate, setToDate] = useState(todayIso);
   const [loading, setLoading] = useState(true);
   const [defaulters, setDefaulters] = useState<FeeDefaulterRow[]>([]);
   const [classes, setClasses] = useState<ClassCollectionRow[]>([]);
@@ -83,8 +84,14 @@ export default function FeeDeskReports({
         } else if (view === 'classes') {
           const data = await dataService.fetchClassCollection({ campusId: campusParam, year });
           if (!cancelled) setClasses(data.rows || []);
+        } else if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+          if (!cancelled) {
+            setDaily({ collected: 0, studentPaid: 0, kuickpayCharges: 0, reversed: 0, net: 0, lines: [] });
+          }
         } else {
-          const data = await dataService.fetchDailyCollection({ campusId: campusParam, date });
+          const start = fromDate <= toDate ? fromDate : toDate;
+          const end = fromDate <= toDate ? toDate : fromDate;
+          const data = await dataService.fetchDailyCollection({ campusId: campusParam, from: start, to: end });
           if (!cancelled) {
             setDaily({
               collected: Number(data.collected || 0),
@@ -104,7 +111,7 @@ export default function FeeDeskReports({
       }
     })();
     return () => { cancelled = true; };
-  }, [view, campusParam, year, month, date]);
+  }, [view, campusParam, year, month, fromDate, toDate]);
 
   const exportDefaulters = () => {
     downloadCsv(
@@ -144,8 +151,10 @@ export default function FeeDeskReports({
   };
 
   const exportDaily = () => {
+    const start = fromDate <= toDate ? fromDate : toDate;
+    const end = fromDate <= toDate ? toDate : fromDate;
     downloadCsv(
-      `daily-collection-${date}.csv`,
+      start === end ? `daily-collection-${start}.csv` : `daily-collection-${start}-to-${end}.csv`,
       ['Time', 'Admission No', 'Student', 'Campus', 'Type', 'Student paid', 'Kuickpay charge', 'School account', 'Recorded By', 'Notes'],
       daily.lines.map((row) => [
         row.performedOn,
@@ -178,7 +187,7 @@ export default function FeeDeskReports({
             {view === 'daily' && 'The student pays the fee plus the Kuickpay charge. Kuickpay keeps that charge, so School account is the amount that reaches the company bank. Cash and other payments have no Kuickpay charge.'}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-end gap-3">
           {view === 'defaulters' && (
             <select
               value={month}
@@ -192,13 +201,30 @@ export default function FeeDeskReports({
             </select>
           )}
           {view === 'daily' && (
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="px-3 py-2.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200"
-              aria-label="Collection date"
-            />
+            <>
+              <label className="flex flex-col gap-1 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                From
+                <input
+                  type="date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="px-3 py-2.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200"
+                  aria-label="Collection from date"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                To
+                <input
+                  type="date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="px-3 py-2.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200"
+                  aria-label="Collection to date"
+                />
+              </label>
+            </>
           )}
           <button
             type="button"
@@ -364,7 +390,7 @@ function DailyTable({ report }: { report: { collected: number; studentPaid: numb
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {report.lines.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-6 py-10 text-center text-sm text-slate-400">No payments or reversals on this date.</td>
+                  <td colSpan={5} className="px-6 py-10 text-center text-sm text-slate-400">No payments or reversals in this date range.</td>
                 </tr>
               ) : report.lines.map((row) => {
                 const school = row.schoolAmount ?? row.amount;

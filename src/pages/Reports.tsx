@@ -41,6 +41,7 @@ export default function Reports() {
   const [collections, setCollections] = useState<Array<Record<string, unknown>>>([]);
   const [collectionsLoading, setCollectionsLoading] = useState(false);
   const [reportTab, setReportTab] = useState<'overview' | 'defaulters' | 'classes' | 'daily'>('overview');
+  const yearOptions = Array.from({ length: 5 }, (_, index) => new Date().getFullYear() - 3 + index);
 
   useEffect(() => {
     let cancelled = false;
@@ -251,7 +252,7 @@ export default function Reports() {
                   value={filterYear}
                   onChange={setFilterYear}
                   searchPlaceholder="Search year…"
-                  options={[2023, 2024, 2025, 2026].map((y) => ({ value: String(y), label: String(y) }))}
+                  options={yearOptions.map((y) => ({ value: String(y), label: String(y) }))}
                 />
               </div>
             )}

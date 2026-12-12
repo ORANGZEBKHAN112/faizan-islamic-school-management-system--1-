@@ -78,6 +78,7 @@ export const en = {
     fees: 'Fees',
     expenses: 'Expenses',
     reports: 'Reports',
+    feeReports: 'Fee Reports',
     quickpay: 'Kuickpay',
   },
   pages: {
@@ -166,6 +167,10 @@ export const en = {
     reports: {
       title: 'Reports',
       description: 'Analyze school financial performance and metrics.',
+    },
+    feeReports: {
+      title: 'Fee Reports',
+      description: 'Download the current month Fee Master and the student discount list.',
     },
     quickpay: {
       title: 'Kuickpay Integration',
